@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Add Product | LUXE JEWELS{% endblock %}
 {% block page_title %}Add New Product{% endblock %}
-{% block page_subtitle %}Register a new jewellery piece into inventory{% endblock %}
+{% block page_subtitle %}Register a new jewellery piece with Gemini AI weight-to-price calculation{% endblock %}
 
 {% block header_actions %}
 <a href="{{ url_for('inventory') }}" class="btn btn-outline">← Back to Inventory</a>
@@ -10,62 +10,92 @@
 {% block content %}
 <div class="grid-2">
     <section class="panel reveal" style="margin-top:0;">
-        <form method="POST">
+        <div class="gemini-bar">
+            <div>
+                <strong style="color:var(--gold-light);">✨ Gemini Auto-Pricing</strong>
+                <div style="font-size:12px;color:var(--text-muted);">
+                    Enter metal, purity &amp; weight — price calculates automatically from live rates.
+                </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-primary);cursor:pointer;">
+                    <input type="checkbox" id="autoCalcToggle" checked> Auto-calc on weight
+                </label>
+                <button type="button" class="btn btn-outline btn-sm" onclick="refreshProductRates(this)">⟳ Refresh Rates</button>
+                <button type="button" class="btn btn-gold btn-sm" onclick="runGeminiProductPrice(true)">✨ Calc Price</button>
+            </div>
+        </div>
+
+        <form method="POST" id="productForm" onsubmit="return validateProductClient()">
             <div class="form-grid">
                 <div class="form-group">
                     <label>Item Code</label>
-                    <input type="text" name="item_code" placeholder="e.g. GLD002" required>
+                    <input type="text" name="item_code" id="pCode" value="{{ (form_data.item_code if form_data else suggested_code) }}" placeholder="e.g. GLD002" required>
                 </div>
                 <div class="form-group">
                     <label>Product Name</label>
-                    <input type="text" name="item_name" id="pName" placeholder="e.g. Royal Gold Ring" oninput="syncAddPreview()" required>
+                    <input type="text" name="item_name" id="pName" value="{{ form_data.item_name if form_data else '' }}" placeholder="e.g. Royal Gold Ring" oninput="syncAddPreview()" required>
                 </div>
                 <div class="form-group">
                     <label>Category</label>
                     <select name="category_id" required>
                         <option value="">Select Category</option>
                         {% for category in categories %}
-                        <option value="{{ category.category_id }}">{{ category.category_name }}</option>
+                        <option value="{{ category.category_id }}" {% if form_data and form_data.category_id|string == category.category_id|string %}selected{% endif %}>{{ category.category_name }}</option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="form-group">
                     <label>Metal Type</label>
-                    <select name="metal_type" id="pMetal" onchange="syncAddPreview()" required>
+                    <select name="metal_type" id="pMetal" onchange="onSpecChanged()" required>
                         <option value="">Select Metal</option>
-                        <option>Gold</option>
-                        <option>Silver</option>
-                        <option>Platinum</option>
-                        <option>Diamond</option>
+                        {% for m in ['Gold', 'Silver', 'Platinum', 'Diamond', 'Gemstone'] %}
+                        <option value="{{ m }}" {% if form_data and form_data.metal_type == m %}selected{% endif %}>{{ m }}</option>
+                        {% endfor %}
                     </select>
                 </div>
                 <div class="form-group">
                     <label>Purity</label>
-                    <input type="text" name="purity" id="pPurity" placeholder="22K / 18K / 925 / 950" oninput="syncAddPreview()" required>
+                    <input type="text" name="purity" id="pPurity" list="purityList" value="{{ form_data.purity if form_data else '' }}" placeholder="22K / 18K / 925 / 950" oninput="onSpecChanged()" required>
+                    <datalist id="purityList">
+                        <option value="24K">
+                        <option value="22K">
+                        <option value="18K">
+                        <option value="14K">
+                        <option value="999">
+                        <option value="925">
+                        <option value="950">
+                        <option value="900">
+                        <option value="VVS1">
+                    </datalist>
                 </div>
                 <div class="form-group">
                     <label>Gross Weight (grams)</label>
-                    <input type="number" step="0.001" name="gross_weight" min="0.001" required>
+                    <input type="number" step="0.001" name="gross_weight" id="pGross" min="0.001" value="{{ form_data.gross_weight if form_data else '' }}" oninput="onWeightInput()" required>
                 </div>
                 <div class="form-group">
-                    <label>Stone Weight (grams)</label>
-                    <input type="number" step="0.001" name="stone_weight" min="0" value="0" required>
+                    <label>Stone Weight (grams) <small id="netWeightBadge" style="color:var(--gold-light);margin-left:6px;"></small></label>
+                    <input type="number" step="0.001" name="stone_weight" id="pStone" min="0" value="{{ form_data.stone_weight if form_data else '0' }}" oninput="onWeightInput()" required>
                 </div>
                 <div class="form-group">
                     <label>Making Charges (₹)</label>
-                    <input type="number" step="0.01" name="making_charges" min="0" value="0" required>
+                    <input type="number" step="0.01" name="making_charges" id="pMaking" min="0" value="{{ form_data.making_charges if form_data else '0' }}" oninput="onMakingChanged()" required>
                 </div>
                 <div class="form-group">
                     <label>Selling Price (₹)</label>
-                    <input type="number" step="0.01" name="selling_price" min="0" required>
+                    <input type="number" step="0.01" name="selling_price" id="pPrice" min="0.01" value="{{ form_data.selling_price if form_data else '' }}" oninput="updateClientChecks()" required>
                 </div>
                 <div class="form-group">
                     <label>Stock Quantity</label>
-                    <input type="number" name="stock_quantity" min="0" value="1" required>
+                    <input type="number" name="stock_quantity" min="0" value="{{ form_data.stock_quantity if form_data else '1' }}" required>
+                </div>
+                <div class="form-group full-width">
+                    <div id="priceCalcStatus" class="gemini-status-line"></div>
+                    <div id="weightGuardMsg" class="gemini-status-line error" style="display:none;"></div>
                 </div>
                 <div class="form-group full-width">
                     <label>Description</label>
-                    <textarea name="description" id="pDesc" rows="3" placeholder="Craftsmanship details..." oninput="syncAddPreview()"></textarea>
+                    <textarea name="description" id="pDesc" rows="3" placeholder="Craftsmanship details..." oninput="syncAddPreview()">{{ form_data.description if form_data else '' }}</textarea>
                 </div>
             </div>
             <div style="margin-top:20px;display:flex;gap:10px;">
@@ -93,6 +123,9 @@
 {% block scripts %}
 <script>
 let addViewer = null;
+let calcTimer = null;
+let makingTouched = false;
+
 function syncAddPreview() {
     if (!addViewer) return;
     addViewer.loadItem({
@@ -102,9 +135,148 @@ function syncAddPreview() {
         description: document.getElementById('pDesc').value || ''
     });
 }
+
+function updateClientChecks() {
+    const gross = parseFloat(document.getElementById('pGross').value) || 0;
+    const stone = parseFloat(document.getElementById('pStone').value) || 0;
+    const making = parseFloat(document.getElementById('pMaking').value) || 0;
+    const price = parseFloat(document.getElementById('pPrice').value) || 0;
+    const metal = document.getElementById('pMetal').value;
+    const badge = document.getElementById('netWeightBadge');
+    const guard = document.getElementById('weightGuardMsg');
+
+    const net = gross - stone;
+    if (gross > 0) {
+        badge.textContent = `Net: ${net.toFixed(3)} g`;
+        badge.style.color = net < 0 ? 'var(--danger)' : 'var(--gold-light)';
+    } else {
+        badge.textContent = '';
+    }
+
+    let err = '';
+    if (gross > 0 && stone > gross) {
+        err = 'Stone weight cannot exceed gross weight.';
+    } else if (gross > 0 && ['Gold', 'Silver', 'Platinum'].includes(metal) && net <= 0) {
+        err = `${metal} pieces must have positive net metal weight (Gross > Stone).`;
+    } else if (price > 0 && price < making) {
+        err = 'Selling price cannot be less than making charges.';
+    }
+
+    if (err) {
+        guard.style.display = 'block';
+        guard.textContent = '⚠️ ' + err;
+    } else {
+        guard.style.display = 'none';
+        guard.textContent = '';
+    }
+    return !err;
+}
+
+function validateProductClient() {
+    return updateClientChecks();
+}
+
+function onSpecChanged() {
+    syncAddPreview();
+    if (document.getElementById('autoCalcToggle').checked) {
+        scheduleGeminiCalc();
+    }
+}
+
+function onMakingChanged() {
+    makingTouched = true;
+    updateClientChecks();
+    if (document.getElementById('autoCalcToggle').checked) {
+        scheduleGeminiCalc();
+    }
+}
+
+function onWeightInput() {
+    updateClientChecks();
+    if (document.getElementById('autoCalcToggle').checked) {
+        scheduleGeminiCalc();
+    }
+}
+
+function scheduleGeminiCalc() {
+    clearTimeout(calcTimer);
+    calcTimer = setTimeout(() => runGeminiProductPrice(false), 450);
+}
+
+async function runGeminiProductPrice(manualClick) {
+    const gross = parseFloat(document.getElementById('pGross').value);
+    const stone = parseFloat(document.getElementById('pStone').value) || 0;
+    const metal = document.getElementById('pMetal').value || 'Gold';
+    const purity = document.getElementById('pPurity').value || (metal === 'Silver' ? '925' : metal === 'Platinum' ? '950' : '22K');
+    const makingEl = document.getElementById('pMaking');
+    const priceEl = document.getElementById('pPrice');
+    const statusEl = document.getElementById('priceCalcStatus');
+
+    if (!gross || gross <= 0 || stone > gross) {
+        if (manualClick && statusEl) {
+            statusEl.className = 'gemini-status-line error';
+            statusEl.textContent = 'Enter a valid Gross Weight (> 0 and >= Stone Weight) first.';
+        }
+        return;
+    }
+
+    if (statusEl) {
+        statusEl.className = 'gemini-status-line';
+        statusEl.textContent = '✨ Calculating price from weight...';
+    }
+
+    try {
+        const currentMaking = parseFloat(makingEl.value);
+        const res = await window.GeminiPricing.calculateFromWeight({
+            metal_type: metal,
+            purity: purity,
+            gross_weight: gross,
+            stone_weight: stone,
+            making_charges: makingTouched && !isNaN(currentMaking) && currentMaking > 0 ? currentMaking : null,
+            mode: 'selling',
+            item_name: document.getElementById('pName').value || '',
+        });
+        if (!makingTouched || !currentMaking || currentMaking <= 0) {
+            makingEl.value = Number(res.making_charges).toFixed(2);
+        }
+        priceEl.value = Number(res.calculated_price).toFixed(2);
+        updateClientChecks();
+        if (statusEl) {
+            statusEl.className = 'gemini-status-line success';
+            const tag = res.powered_by === 'gemini' ? 'Gemini AI' : 'Rate Engine';
+            statusEl.innerHTML = `<strong>[${tag}]</strong> ${res.explanation}`;
+        }
+    } catch (err) {
+        if (statusEl) {
+            statusEl.className = 'gemini-status-line error';
+            statusEl.textContent = err.message;
+        }
+    }
+}
+
+async function refreshProductRates(btn) {
+    const statusEl = document.getElementById('priceCalcStatus');
+    try {
+        const res = await window.GeminiPricing.refreshLiveRates(btn);
+        if (statusEl) {
+            statusEl.className = 'gemini-status-line success';
+            statusEl.textContent = res.market_summary || 'Live metal rates synced via Gemini!';
+        }
+        if (parseFloat(document.getElementById('pGross').value) > 0) {
+            runGeminiProductPrice(false);
+        }
+    } catch (err) {
+        if (statusEl) {
+            statusEl.className = 'gemini-status-line error';
+            statusEl.textContent = err.message;
+        }
+    }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     addViewer = new Jewel3DViewer(document.getElementById('addPreviewCanvas'), { autoRotate: true });
     syncAddPreview();
+    updateClientChecks();
 });
 </script>
 {% endblock %}

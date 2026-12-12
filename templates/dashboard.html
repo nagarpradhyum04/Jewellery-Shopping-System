@@ -47,6 +47,34 @@
     </div>
 </section>
 
+<!-- Real-Time Metal Rates (Gemini AI) -->
+<section class="panel reveal" style="margin-top:22px;">
+    <div class="panel-header" style="margin-bottom:8px;">
+        <div>
+            <h2>Live Precious Metal Rates <span class="badge {% if gemini_configured %}badge-success{% else %}badge-warning{% endif %}" style="margin-left:8px;">{% if gemini_configured %}Gemini Connected{% else %}Set API Key in Settings{% endif %}</span></h2>
+            <p id="dashRatesSummary" style="color:var(--text-muted);font-size:12.5px;margin-top:4px;">
+                {{ last_rate_sync_summary or 'Click Refresh Live Rates to fetch today’s real-time Indian bullion prices via Gemini + Google Search.' }}
+            </p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-gold btn-sm" id="dashRefreshRatesBtn" onclick="refreshDashboardRates(this)">⟳ Refresh Live Rates (Gemini)</button>
+            <a href="{{ url_for('settings') }}" class="btn btn-outline btn-sm">⚙️ API Settings</a>
+        </div>
+    </div>
+    <div class="rates-strip" id="dashRatesGrid">
+        {% for r in metal_rates[:7] %}
+        <div class="rate-pill">
+            <div class="rate-pill-top">
+                <span>{{ r.metal_type }} {{ r.purity }}</span>
+                <span class="badge {% if 'Gemini' in r.source %}badge-success{% else %}badge-info{% endif %}" style="font-size:10px;padding:2px 6px;">{{ r.source }}</span>
+            </div>
+            <div class="rate-pill-val">₹ {{ "{:,.2f}".format(r.rate_inr) }}</div>
+            <div class="rate-pill-unit">{{ r.unit.replace('per_', 'per ') }}{% if r.updated_at %} • {{ r.updated_at }}{% endif %}</div>
+        </div>
+        {% endfor %}
+    </div>
+</section>
+
 <div class="grid-2" style="margin-top:26px;">
     <!-- Interactive 3D Showcase right on Dashboard -->
     <section class="panel panel-hero reveal" style="margin-top:0;">
@@ -175,6 +203,37 @@
 {% block scripts %}
 <script>
 window.DASH_ITEMS = {{ items | tojson }};
+
+async function refreshDashboardRates(btn) {
+    const summaryEl = document.getElementById('dashRatesSummary');
+    try {
+        const data = await window.GeminiPricing.refreshLiveRates(btn, (res) => {
+            const grid = document.getElementById('dashRatesGrid');
+            if (grid && Array.isArray(res.rates)) {
+                grid.innerHTML = res.rates.slice(0, 7).map((r) => `
+                    <div class="rate-pill">
+                        <div class="rate-pill-top">
+                            <span>${r.metal_type} ${r.purity}</span>
+                            <span class="badge ${r.source.includes('Gemini') ? 'badge-success' : 'badge-info'}" style="font-size:10px;padding:2px 6px;">${r.source}</span>
+                        </div>
+                        <div class="rate-pill-val">${window.GeminiPricing.formatINR(r.rate_inr)}</div>
+                        <div class="rate-pill-unit">${r.unit.replace('per_', 'per ')} • ${r.updated_at || 'Just now'}</div>
+                    </div>
+                `).join('');
+            }
+            if (summaryEl) {
+                summaryEl.style.color = 'var(--success)';
+                summaryEl.textContent = res.market_summary || 'Live metal rates updated via Gemini.';
+            }
+        });
+        return data;
+    } catch (err) {
+        if (summaryEl) {
+            summaryEl.style.color = 'var(--danger)';
+            summaryEl.textContent = err.message;
+        }
+    }
+}
 </script>
 <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 {% endblock %}

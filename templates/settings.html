@@ -4,6 +4,72 @@
 {% block page_subtitle %}Manage jewellery categories, staff directory &amp; user access credentials{% endblock %}
 
 {% block content %}
+<!-- Gemini API & Live Metal Rates -->
+<section class="panel reveal" style="margin-top:0;margin-bottom:24px;">
+    <div class="panel-header">
+        <div>
+            <h2>Gemini AI &amp; Live Metal Rates</h2>
+            <p style="color:var(--text-muted);font-size:13px;margin-top:4px;">
+                Connect your Google Gemini API key for real-time Indian metal rate updates and automatic weight-to-price calculations across Inventory, Sales &amp; Purchases.
+            </p>
+        </div>
+        <span class="badge {% if gemini_configured %}badge-success{% else %}badge-warning{% endif %}">
+            {% if gemini_configured %}Key Active ({{ masked_gemini_key }}){% else %}API Key Not Set{% endif %}
+        </span>
+    </div>
+
+    <div class="grid-equal" style="align-items:start;">
+        <div>
+            <form method="POST" action="{{ url_for('save_gemini_key') }}" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;">
+                <div class="form-group" style="flex:1;min-width:240px;">
+                    <label>Gemini API Key</label>
+                    <input type="password" name="gemini_api_key" placeholder="Paste AIza... key (or leave blank to clear)">
+                </div>
+                <button type="submit" class="btn btn-gold">Save API Key</button>
+            </form>
+            <p id="settingsRatesStatus" class="gemini-status-line" style="margin-top:10px;">
+                {{ last_rate_sync_summary or 'Live sync uses Gemini + Google Search grounding. Without a key, cached/manual rates below are used.' }}
+            </p>
+            <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-gold btn-sm" onclick="refreshSettingsRates(this)">⟳ Fetch Live Metal Rates via Gemini</button>
+            </div>
+        </div>
+
+        <div class="table-wrap">
+            <table class="luxe-table">
+                <thead>
+                    <tr>
+                        <th>Metal</th>
+                        <th>Purity</th>
+                        <th>Rate (₹)</th>
+                        <th>Source</th>
+                        <th>Manual Override</th>
+                    </tr>
+                </thead>
+                <tbody id="settingsRatesBody">
+                    {% for r in metal_rates %}
+                    <tr>
+                        <td><strong>{{ r.metal_type }}</strong></td>
+                        <td><span class="badge badge-gold">{{ r.purity }}</span></td>
+                        <td style="color:var(--gold-light);font-weight:700;">₹ {{ "{:,.2f}".format(r.rate_inr) }} <small style="color:var(--text-muted);font-weight:400;">/{{ r.unit.replace('per_', '') }}</small></td>
+                        <td><span class="badge {% if 'Gemini' in r.source %}badge-success{% else %}badge-info{% endif %}">{{ r.source }}</span></td>
+                        <td>
+                            <form method="POST" action="{{ url_for('update_metal_rate_manual') }}" style="display:flex;gap:6px;">
+                                <input type="hidden" name="metal_type" value="{{ r.metal_type }}">
+                                <input type="hidden" name="purity" value="{{ r.purity }}">
+                                <input type="hidden" name="unit" value="{{ r.unit }}">
+                                <input type="number" step="0.01" min="0.01" name="rate_inr" value="{{ r.rate_inr }}" style="width:110px;padding:6px 8px;font-size:12px;" required>
+                                <button type="submit" class="btn btn-outline btn-sm">Set</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+
 <div class="grid-equal">
     <!-- Categories -->
     <section class="panel reveal" style="margin-top:0;">
@@ -133,4 +199,26 @@
         </table>
     </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function refreshSettingsRates(btn) {
+    const statusEl = document.getElementById('settingsRatesStatus');
+    try {
+        await window.GeminiPricing.refreshLiveRates(btn, (res) => {
+            if (statusEl) {
+                statusEl.className = 'gemini-status-line success';
+                statusEl.textContent = (res.market_summary || 'Rates updated!') + ` (${res.updated_count} rates synced)`;
+            }
+            setTimeout(() => window.location.reload(), 800);
+        });
+    } catch (err) {
+        if (statusEl) {
+            statusEl.className = 'gemini-status-line error';
+            statusEl.textContent = err.message;
+        }
+    }
+}
+</script>
 {% endblock %}

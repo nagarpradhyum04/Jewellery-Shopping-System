@@ -881,3 +881,76 @@ input:focus, select:focus, textarea:focus {
         grid-template-columns: 1fr;
     }
 }
+
+/* Gemini Live Metal Rates & Auto-Pricing */
+.rates-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.rate-pill {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-subtle);
+    border-radius: 12px;
+    padding: 12px 14px;
+    transition: border-color 0.25s ease, transform 0.25s ease;
+}
+
+.rate-pill:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-2px);
+}
+
+.rate-pill-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+}
+
+.rate-pill-val {
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--gold-light);
+}
+
+.rate-pill-unit {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.gemini-bar {
+    background: linear-gradient(135deg, rgba(212, 175, 55, 0.10), rgba(96, 165, 250, 0.07));
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.gemini-status-line {
+    font-size: 12.5px;
+    color: var(--text-muted);
+    margin-top: 6px;
+}
+
+.gemini-status-line strong {
+    color: var(--gold-light);
+}
+
+.gemini-status-line.error {
+    color: var(--danger);
+}
+
+.gemini-status-line.success {
+    color: var(--success);
+}

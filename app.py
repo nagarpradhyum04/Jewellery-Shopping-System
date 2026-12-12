@@ -1,7 +1,8 @@
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import csv
 import io
+import json
 from functools import wraps
 
 from flask import (
@@ -19,10 +20,24 @@ from flask_bcrypt import Bcrypt
 import mysql.connector
 
 from config import Config
+from gemini_service import (
+    PURITY_OPTIONS,
+    calculate_price_with_gemini,
+    ensure_pricing_tables,
+    get_gemini_api_key,
+    get_metal_rates,
+    get_setting,
+    refresh_metal_rates_with_gemini,
+    set_setting,
+    upsert_metal_rate,
+)
 
 app = Flask(__name__)
 app.config.from_object(Config)
 bcrypt = Bcrypt(app)
+_PRICING_SCHEMA_READY = False
+
+ALLOWED_METALS = ("Gold", "Silver", "Platinum", "Diamond", "Gemstone")
 
 TEMP_DEFAULT_PASSWORDS = {
     "TEMP_HASH_ADMIN": "admin123",
@@ -38,7 +53,18 @@ def get_db_connection():
         user=app.config["MYSQL_USER"],
         password=app.config["MYSQL_PASSWORD"],
         database=app.config["MYSQL_DATABASE"],
+        port=app.config.get("MYSQL_PORT", 3306),
     )
+
+
+def ensure_pricing_ready(connection, cursor) -> None:
+    """Create and seed metal_rates/app_settings tables once per app lifecycle."""
+    global _PRICING_SCHEMA_READY
+    if _PRICING_SCHEMA_READY:
+        return
+    ensure_pricing_tables(cursor)
+    connection.commit()
+    _PRICING_SCHEMA_READY = True
 
 
 def verify_user_password(stored_hash: str, candidate: str) -> bool:
@@ -93,6 +119,125 @@ def serialize_item(row: dict) -> dict:
         "stock_quantity": int(row.get("stock_quantity") or 0),
         "description": row.get("description") or "",
     }
+
+
+def _parse_decimal(raw: str | None, field_label: str, default: str | None = None) -> Decimal:
+    """Parse a decimal form field cleanly with a descriptive ValueError."""
+    text = (raw or "").strip()
+    if not text:
+        if default is not None:
+            return Decimal(default)
+        raise ValueError(f"{field_label} is required.")
+    try:
+        return Decimal(text)
+    except InvalidOperation as exc:
+        raise ValueError(f"{field_label} must be a valid number.") from exc
+
+
+def validate_product_form(form, cursor, exclude_item_id: int | None = None) -> tuple[tuple, dict]:
+    """Validate and normalize inventory product form data, preventing weight/price/duplicate loopholes."""
+    item_code = (form.get("item_code") or "").strip().upper()
+    item_name = (form.get("item_name") or "").strip()
+    category_raw = (form.get("category_id") or "").strip()
+    metal_type = (form.get("metal_type") or "").strip()
+    purity = (form.get("purity") or "").strip()
+    description = (form.get("description") or "").strip()
+
+    preserved = {
+        "item_code": item_code,
+        "item_name": item_name,
+        "category_id": category_raw,
+        "metal_type": metal_type,
+        "purity": purity,
+        "gross_weight": (form.get("gross_weight") or "").strip(),
+        "stone_weight": (form.get("stone_weight") or "0").strip(),
+        "making_charges": (form.get("making_charges") or "0").strip(),
+        "selling_price": (form.get("selling_price") or "").strip(),
+        "stock_quantity": (form.get("stock_quantity") or "0").strip(),
+        "description": description,
+    }
+
+    if not item_code:
+        raise ValueError("Item Code cannot be empty or whitespace.")
+    if len(item_code) > 30:
+        raise ValueError("Item Code must be 30 characters or fewer.")
+    if not item_name:
+        raise ValueError("Product Name cannot be empty or whitespace.")
+    if not category_raw or not category_raw.isdigit():
+        raise ValueError("Please select a valid category.")
+    category_id = int(category_raw)
+    cursor.execute("SELECT category_id FROM categories WHERE category_id = %s", (category_id,))
+    if not cursor.fetchone():
+        raise ValueError("Selected category does not exist.")
+
+    if metal_type not in ALLOWED_METALS:
+        raise ValueError("Please select a valid metal type.")
+    if not purity:
+        raise ValueError("Purity cannot be empty or whitespace.")
+
+    # Duplicate item_code check (case-insensitive)
+    if exclude_item_id is None:
+        cursor.execute(
+            "SELECT item_id FROM jewellery_items WHERE UPPER(item_code) = %s",
+            (item_code,),
+        )
+    else:
+        cursor.execute(
+            "SELECT item_id FROM jewellery_items WHERE UPPER(item_code) = %s AND item_id != %s",
+            (item_code, exclude_item_id),
+        )
+    if cursor.fetchone():
+        raise ValueError(f"Item Code '{item_code}' already exists in inventory. Use a unique code or edit the existing item.")
+
+    gross_weight = _parse_decimal(form.get("gross_weight"), "Gross Weight")
+    stone_weight = _parse_decimal(form.get("stone_weight"), "Stone Weight", default="0")
+    making_charges = _parse_decimal(form.get("making_charges"), "Making Charges", default="0")
+    selling_price = _parse_decimal(form.get("selling_price"), "Selling Price")
+
+    stock_raw = (form.get("stock_quantity") or "0").strip()
+    try:
+        stock_quantity = int(stock_raw)
+    except ValueError as exc:
+        raise ValueError("Stock Quantity must be a whole number.") from exc
+
+    if gross_weight <= 0:
+        raise ValueError("Gross Weight must be greater than 0 grams.")
+    if stone_weight < 0:
+        raise ValueError("Stone Weight cannot be negative.")
+    if stone_weight > gross_weight:
+        raise ValueError("Stone Weight cannot exceed Gross Weight (net metal weight would be negative).")
+    if metal_type in ("Gold", "Silver", "Platinum") and (gross_weight - stone_weight) <= 0:
+        raise ValueError(f"{metal_type} items must have positive net metal weight (Gross Weight > Stone Weight).")
+    if making_charges < 0:
+        raise ValueError("Making Charges cannot be negative.")
+    if selling_price <= 0:
+        raise ValueError("Selling Price must be greater than ₹0.")
+    if selling_price < making_charges:
+        raise ValueError("Selling Price cannot be less than Making Charges.")
+    if stock_quantity < 0:
+        raise ValueError("Stock Quantity cannot be negative.")
+
+    values = (
+        item_code,
+        item_name,
+        category_id,
+        metal_type,
+        purity,
+        gross_weight,
+        stone_weight,
+        making_charges,
+        selling_price,
+        stock_quantity,
+        description,
+    )
+    return values, preserved
+
+
+def get_next_item_code(cursor) -> str:
+    """Suggest the next sequential product code (e.g. JWL008)."""
+    cursor.execute("SELECT COALESCE(MAX(item_id), 0) + 1 AS next_id FROM jewellery_items")
+    next_id = cursor.fetchone()["next_id"]
+    return f"JWL{next_id:03d}"
 
 
 def recalc_sale_payment_status(cursor, sale_id: int):
@@ -215,6 +360,7 @@ def home():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
     try:
+        ensure_pricing_ready(connection, cursor)
         cursor.execute(
             """
             SELECT j.*, c.category_name
@@ -249,11 +395,18 @@ def home():
         )
         low_stock_items = cursor.fetchall()
 
+        metal_rates = get_metal_rates(cursor)
+        last_rate_sync_summary = get_setting(cursor, "last_rate_sync_summary", "")
+        gemini_configured = bool(get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", "")))
+
         return render_template(
             "dashboard.html",
             items=items,
             recent_sales=recent_sales,
             low_stock_items=low_stock_items,
+            metal_rates=metal_rates,
+            last_rate_sync_summary=last_rate_sync_summary,
+            gemini_configured=gemini_configured,
         )
     finally:
         cursor.close()
@@ -378,6 +531,120 @@ def api_item_detail(item_id):
 
 
 # ---------------------------------------------------------------------------
+# Gemini Real-Time Metal Rates & Weight-Based Price Calculator APIs
+# ---------------------------------------------------------------------------
+@app.route("/api/metal-rates")
+@login_required
+def api_metal_rates():
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        ensure_pricing_ready(connection, cursor)
+        rates = get_metal_rates(cursor)
+        summary = get_setting(cursor, "last_rate_sync_summary", "")
+        raw_sources = get_setting(cursor, "last_rate_sync_sources", "[]")
+        try:
+            sources = json.loads(raw_sources) if raw_sources else []
+        except json.JSONDecodeError:
+            sources = []
+        return jsonify(
+            {
+                "rates": rates,
+                "market_summary": summary,
+                "sources": sources,
+                "gemini_configured": bool(get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", ""))),
+            }
+        )
+    finally:
+        cursor.close()
+        connection.close()
+
+
+@app.route("/api/metal-rates/refresh", methods=["POST"])
+@login_required
+def api_refresh_metal_rates():
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        ensure_pricing_ready(connection, cursor)
+        api_key = get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", ""))
+        if not api_key:
+            return (
+                jsonify(
+                    {
+                        "error": "Gemini API key not configured. Go to Settings to add your Gemini API key.",
+                        "needs_key": True,
+                    }
+                ),
+                400,
+            )
+        result = refresh_metal_rates_with_gemini(
+            cursor,
+            api_key=api_key,
+            model_name=app.config.get("GEMINI_MODEL", "gemini-2.5-flash"),
+        )
+        connection.commit()
+        return jsonify(result)
+    except Exception as exc:
+        connection.rollback()
+        return jsonify({"error": f"Failed to fetch live rates from Gemini: {exc}"}), 500
+    finally:
+        cursor.close()
+        connection.close()
+
+
+@app.route("/api/gemini/calculate-price", methods=["POST"])
+@login_required
+def api_gemini_calculate_price():
+    payload = request.get_json(silent=True) or {}
+    metal_type = str(payload.get("metal_type") or "Gold").strip()
+    purity = str(payload.get("purity") or "22K").strip()
+    mode = str(payload.get("mode") or "selling").strip().lower()
+    if mode not in ("selling", "purchase"):
+        mode = "selling"
+    item_name = str(payload.get("item_name") or "").strip()
+
+    try:
+        gross_weight = Decimal(str(payload.get("gross_weight") or "0"))
+        stone_weight = Decimal(str(payload.get("stone_weight") or "0"))
+        mk_raw = payload.get("making_charges")
+        making_charges = Decimal(str(mk_raw)) if mk_raw not in (None, "") else None
+    except InvalidOperation:
+        return jsonify({"error": "Weights and making charges must be valid numbers."}), 400
+
+    if gross_weight <= 0:
+        return jsonify({"error": "Gross weight must be greater than 0 grams."}), 400
+    if stone_weight < 0 or stone_weight > gross_weight:
+        return jsonify({"error": "Stone weight must be between 0 and gross weight."}), 400
+    if making_charges is not None and making_charges < 0:
+        return jsonify({"error": "Making charges cannot be negative."}), 400
+
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        ensure_pricing_ready(connection, cursor)
+        rates = get_metal_rates(cursor)
+        api_key = get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", ""))
+        result = calculate_price_with_gemini(
+            rates=rates,
+            metal_type=metal_type,
+            purity=purity,
+            gross_weight=gross_weight,
+            stone_weight=stone_weight,
+            making_charges=making_charges,
+            mode=mode,
+            item_name=item_name,
+            api_key=api_key,
+            model_name=app.config.get("GEMINI_MODEL", "gemini-2.5-flash"),
+        )
+        result["gemini_configured"] = bool(api_key)
+        return jsonify(result)
+    finally:
+        cursor.close()
+        connection.close()
+
+
+# ---------------------------------------------------------------------------
 # Inventory & Products
 # ---------------------------------------------------------------------------
 @app.route("/inventory")
@@ -435,8 +702,11 @@ def add_product():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
     try:
+        ensure_pricing_ready(connection, cursor)
+        form_data = None
         if request.method == "POST":
             try:
+                values, preserved = validate_product_form(request.form, cursor)
                 query = """
                     INSERT INTO jewellery_items (
                         item_code, item_name, category_id,
@@ -446,30 +716,42 @@ def add_product():
                     )
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """
-                values = (
-                    request.form["item_code"].strip(),
-                    request.form["item_name"].strip(),
-                    request.form["category_id"],
-                    request.form["metal_type"],
-                    request.form["purity"].strip(),
-                    request.form["gross_weight"],
-                    request.form["stone_weight"] or 0,
-                    request.form["making_charges"] or 0,
-                    request.form["selling_price"],
-                    request.form["stock_quantity"] or 0,
-                    request.form.get("description", "").strip(),
-                )
                 cursor.execute(query, values)
                 connection.commit()
                 flash("Jewellery product added to inventory.", "success")
                 return redirect(url_for("inventory"))
-            except mysql.connector.Error as err:
+            except (mysql.connector.Error, ValueError) as err:
                 connection.rollback()
-                flash(f"Could not add product: {err.msg}", "error")
+                form_data = {
+                    "item_code": (request.form.get("item_code") or "").strip().upper(),
+                    "item_name": (request.form.get("item_name") or "").strip(),
+                    "category_id": (request.form.get("category_id") or "").strip(),
+                    "metal_type": (request.form.get("metal_type") or "").strip(),
+                    "purity": (request.form.get("purity") or "").strip(),
+                    "gross_weight": (request.form.get("gross_weight") or "").strip(),
+                    "stone_weight": (request.form.get("stone_weight") or "0").strip(),
+                    "making_charges": (request.form.get("making_charges") or "0").strip(),
+                    "selling_price": (request.form.get("selling_price") or "").strip(),
+                    "stock_quantity": (request.form.get("stock_quantity") or "1").strip(),
+                    "description": (request.form.get("description") or "").strip(),
+                }
+                msg = getattr(err, "msg", str(err))
+                flash(f"Could not add product: {msg}", "error")
 
         cursor.execute("SELECT * FROM categories ORDER BY category_name")
         categories = cursor.fetchall()
-        return render_template("add_product.html", categories=categories)
+        metal_rates = get_metal_rates(cursor)
+        gemini_configured = bool(get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", "")))
+        suggested_code = get_next_item_code(cursor)
+        return render_template(
+            "add_product.html",
+            categories=categories,
+            form_data=form_data,
+            suggested_code=suggested_code,
+            metal_rates=metal_rates,
+            purity_options=PURITY_OPTIONS,
+            gemini_configured=gemini_configured,
+        )
     finally:
         cursor.close()
         connection.close()
@@ -481,8 +763,16 @@ def edit_product(item_id):
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
     try:
+        ensure_pricing_ready(connection, cursor)
+        cursor.execute("SELECT * FROM jewellery_items WHERE item_id=%s", (item_id,))
+        item = cursor.fetchone()
+        if not item:
+            flash("Product not found.", "error")
+            return redirect(url_for("inventory"))
+
         if request.method == "POST":
             try:
+                values, _ = validate_product_form(request.form, cursor, exclude_item_id=item_id)
                 query = """
                     UPDATE jewellery_items
                     SET item_code=%s, item_name=%s, category_id=%s,
@@ -491,37 +781,41 @@ def edit_product(item_id):
                         selling_price=%s, stock_quantity=%s, description=%s
                     WHERE item_id=%s
                 """
-                values = (
-                    request.form["item_code"].strip(),
-                    request.form["item_name"].strip(),
-                    request.form["category_id"],
-                    request.form["metal_type"],
-                    request.form["purity"].strip(),
-                    request.form["gross_weight"],
-                    request.form["stone_weight"] or 0,
-                    request.form["making_charges"] or 0,
-                    request.form["selling_price"],
-                    request.form["stock_quantity"] or 0,
-                    request.form.get("description", "").strip(),
-                    item_id,
-                )
-                cursor.execute(query, values)
+                cursor.execute(query, values + (item_id,))
                 connection.commit()
                 flash("Product updated successfully.", "success")
                 return redirect(url_for("inventory"))
-            except mysql.connector.Error as err:
+            except (mysql.connector.Error, ValueError) as err:
                 connection.rollback()
-                flash(f"Update failed: {err.msg}", "error")
-
-        cursor.execute("SELECT * FROM jewellery_items WHERE item_id=%s", (item_id,))
-        item = cursor.fetchone()
-        if not item:
-            flash("Product not found.", "error")
-            return redirect(url_for("inventory"))
+                item = {
+                    **item,
+                    "item_code": (request.form.get("item_code") or "").strip().upper(),
+                    "item_name": (request.form.get("item_name") or "").strip(),
+                    "category_id": int(request.form["category_id"]) if (request.form.get("category_id") or "").isdigit() else item["category_id"],
+                    "metal_type": (request.form.get("metal_type") or "").strip(),
+                    "purity": (request.form.get("purity") or "").strip(),
+                    "gross_weight": request.form.get("gross_weight") or item["gross_weight"],
+                    "stone_weight": request.form.get("stone_weight") or item["stone_weight"],
+                    "making_charges": request.form.get("making_charges") or item["making_charges"],
+                    "selling_price": request.form.get("selling_price") or item["selling_price"],
+                    "stock_quantity": request.form.get("stock_quantity") or item["stock_quantity"],
+                    "description": (request.form.get("description") or "").strip(),
+                }
+                msg = getattr(err, "msg", str(err))
+                flash(f"Update failed: {msg}", "error")
 
         cursor.execute("SELECT * FROM categories ORDER BY category_name")
         categories = cursor.fetchall()
-        return render_template("edit_product.html", item=item, categories=categories)
+        metal_rates = get_metal_rates(cursor)
+        gemini_configured = bool(get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", "")))
+        return render_template(
+            "edit_product.html",
+            item=item,
+            categories=categories,
+            metal_rates=metal_rates,
+            purity_options=PURITY_OPTIONS,
+            gemini_configured=gemini_configured,
+        )
     finally:
         cursor.close()
         connection.close()
@@ -815,6 +1109,7 @@ def new_sale():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
     try:
+        ensure_pricing_ready(connection, cursor)
         if request.method == "POST":
             item_ids = request.form.getlist("item_id[]")
             quantities = request.form.getlist("quantity[]")
@@ -828,26 +1123,53 @@ def new_sale():
                 connection.start_transaction()
                 line_items = []
                 subtotal = Decimal("0.00")
+                requested_by_item = {}
 
                 for iid, qty_raw, price_raw in zip(item_ids, quantities, unit_prices):
                     if not iid:
                         continue
+                    item_id_int = int(iid)
                     qty = int(qty_raw)
                     unit_price = Decimal(str(price_raw))
+                    if qty <= 0:
+                        raise ValueError("Line item quantity must be at least 1.")
+                    if unit_price < 0:
+                        raise ValueError("Unit price cannot be negative.")
                     line_sub = unit_price * qty
                     subtotal += line_sub
-                    line_items.append((int(iid), qty, unit_price, line_sub))
+                    requested_by_item[item_id_int] = requested_by_item.get(item_id_int, 0) + qty
+                    line_items.append((item_id_int, qty, unit_price, line_sub))
 
                 if not line_items:
                     raise ValueError("Please select at least one valid product.")
 
+                # Verify aggregate stock per item before creating sale header
+                for check_iid, req_qty in requested_by_item.items():
+                    cursor.execute(
+                        "SELECT item_name, stock_quantity FROM jewellery_items WHERE item_id = %s",
+                        (check_iid,),
+                    )
+                    stock_row = cursor.fetchone()
+                    if not stock_row:
+                        raise ValueError("Selected product no longer exists.")
+                    if stock_row["stock_quantity"] < req_qty:
+                        raise ValueError(
+                            f"Insufficient stock for {stock_row['item_name']} (requested {req_qty}, available {stock_row['stock_quantity']})."
+                        )
+
                 discount = Decimal(str(request.form.get("discount_amount") or 0))
                 tax_rate = Decimal(str(request.form.get("tax_rate") or 0))
+                if discount < 0 or tax_rate < 0:
+                    raise ValueError("Discount and tax rate cannot be negative.")
+                if discount > subtotal:
+                    raise ValueError("Discount amount cannot exceed subtotal.")
                 taxable = max(subtotal - discount, Decimal("0.00"))
                 tax_amount = (taxable * tax_rate / Decimal("100")).quantize(Decimal("0.01"))
                 total_amount = max(taxable + tax_amount, Decimal("0.00"))
 
                 initial_paid = Decimal(str(request.form.get("initial_payment") or 0))
+                if initial_paid < 0:
+                    raise ValueError("Initial payment cannot be negative.")
                 if initial_paid <= 0:
                     pay_status = "Pending"
                 elif initial_paid >= total_amount:
@@ -912,7 +1234,7 @@ def new_sale():
                 flash("Sale invoice created and stock updated.", "success")
                 return redirect(url_for("sale_detail", sale_id=sale_id))
 
-            except (mysql.connector.Error, ValueError) as err:
+            except (mysql.connector.Error, ValueError, InvalidOperation) as err:
                 connection.rollback()
                 msg = getattr(err, "msg", str(err))
                 flash(f"Could not complete sale: {msg}", "error")
@@ -928,12 +1250,17 @@ def new_sale():
         next_num = cursor.fetchone()["next_id"]
         suggested_invoice = f"SALE-{next_num:03d}"
 
+        metal_rates = get_metal_rates(cursor)
+        gemini_configured = bool(get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", "")))
+
         return render_template(
             "sale_form.html",
             customers=customers_list,
             employees=employees_list,
             items=items_list,
             suggested_invoice=suggested_invoice,
+            metal_rates=metal_rates,
+            gemini_configured=gemini_configured,
         )
     finally:
         cursor.close()
@@ -1059,6 +1386,7 @@ def new_purchase():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
     try:
+        ensure_pricing_ready(connection, cursor)
         if request.method == "POST":
             item_ids = request.form.getlist("item_id[]")
             quantities = request.form.getlist("quantity[]")
@@ -1074,6 +1402,10 @@ def new_purchase():
                         continue
                     qty = int(qty_raw)
                     unit_price = Decimal(str(price_raw))
+                    if qty <= 0:
+                        raise ValueError("Purchase quantity must be at least 1.")
+                    if unit_price < 0:
+                        raise ValueError("Unit cost cannot be negative.")
                     line_sub = unit_price * qty
                     total_amount += line_sub
                     line_items.append((int(iid), qty, unit_price, line_sub))
@@ -1082,6 +1414,8 @@ def new_purchase():
                     raise ValueError("Please add at least one product line item.")
 
                 initial_paid = Decimal(str(request.form.get("initial_payment") or 0))
+                if initial_paid < 0:
+                    raise ValueError("Initial payment cannot be negative.")
                 if initial_paid <= 0:
                     pay_status = "Pending"
                 elif initial_paid >= total_amount:
@@ -1143,7 +1477,7 @@ def new_purchase():
                 flash("Purchase order recorded and inventory restocked.", "success")
                 return redirect(url_for("purchase_detail", purchase_id=purchase_id))
 
-            except (mysql.connector.Error, ValueError) as err:
+            except (mysql.connector.Error, ValueError, InvalidOperation) as err:
                 connection.rollback()
                 msg = getattr(err, "msg", str(err))
                 flash(f"Could not record purchase: {msg}", "error")
@@ -1159,12 +1493,17 @@ def new_purchase():
         next_num = cursor.fetchone()["next_id"]
         suggested_invoice = f"INV-{next_num:03d}"
 
+        metal_rates = get_metal_rates(cursor)
+        gemini_configured = bool(get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", "")))
+
         return render_template(
             "purchase_form.html",
             suppliers=suppliers_list,
             employees=employees_list,
             items=items_list,
             suggested_invoice=suggested_invoice,
+            metal_rates=metal_rates,
+            gemini_configured=gemini_configured,
         )
     finally:
         cursor.close()
@@ -1446,6 +1785,7 @@ def settings():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
     try:
+        ensure_pricing_ready(connection, cursor)
         cursor.execute(
             """
             SELECT c.*, COUNT(j.item_id) AS item_count
@@ -1471,15 +1811,71 @@ def settings():
         )
         users_list = cursor.fetchall()
 
+        metal_rates = get_metal_rates(cursor)
+        active_key = get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", ""))
+        masked_key = f"{active_key[:6]}••••{active_key[-4:]}" if len(active_key) > 12 else ("Configured" if active_key else "")
+        last_rate_sync_summary = get_setting(cursor, "last_rate_sync_summary", "")
+
         return render_template(
             "settings.html",
             categories=categories,
             employees=employees_list,
             users=users_list,
+            metal_rates=metal_rates,
+            gemini_configured=bool(active_key),
+            masked_gemini_key=masked_key,
+            last_rate_sync_summary=last_rate_sync_summary,
         )
     finally:
         cursor.close()
         connection.close()
+
+
+@app.route("/settings/gemini-key", methods=["POST"])
+@login_required
+def save_gemini_key():
+    api_key = (request.form.get("gemini_api_key") or "").strip()
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        ensure_pricing_ready(connection, cursor)
+        set_setting(cursor, "gemini_api_key", api_key)
+        connection.commit()
+        if api_key:
+            flash("Gemini API key saved. You can now refresh live metal rates and use AI pricing.", "success")
+        else:
+            flash("Gemini API key cleared from app settings.", "info")
+    finally:
+        cursor.close()
+        connection.close()
+    return redirect(url_for("settings"))
+
+
+@app.route("/settings/metal-rates/update", methods=["POST"])
+@login_required
+def update_metal_rate_manual():
+    metal_type = (request.form.get("metal_type") or "").strip()
+    purity = (request.form.get("purity") or "").strip()
+    unit = (request.form.get("unit") or "per_gram").strip()
+    try:
+        rate_inr = Decimal((request.form.get("rate_inr") or "0").strip())
+        if rate_inr <= 0:
+            raise ValueError("Rate must be greater than 0.")
+    except (InvalidOperation, ValueError):
+        flash("Please enter a valid positive rate in ₹.", "error")
+        return redirect(url_for("settings"))
+
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        ensure_pricing_ready(connection, cursor)
+        upsert_metal_rate(cursor, metal_type, purity, rate_inr, unit=unit, source="Manual")
+        connection.commit()
+        flash(f"Updated {metal_type} {purity} rate to ₹{rate_inr:,.2f}.", "success")
+    finally:
+        cursor.close()
+        connection.close()
+    return redirect(url_for("settings"))
 
 
 @app.route("/settings/categories/add", methods=["POST"])

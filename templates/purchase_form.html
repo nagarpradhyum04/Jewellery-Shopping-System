@@ -50,6 +50,19 @@
     </div>
 
     <div style="margin-top:24px;">
+        <div class="gemini-bar">
+            <div>
+                <strong style="color:var(--gold-light);">✨ Gemini Weight-to-Cost (Purchases)</strong>
+                <div id="purchaseGeminiStatus" style="font-size:12px;color:var(--text-muted);">
+                    Enter weight (g) or click ✨ to estimate supplier unit cost from live metal rates.
+                </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline btn-sm" onclick="refreshPurchaseRates(this)">⟳ Sync Live Rates</button>
+                <button type="button" class="btn btn-gold btn-sm" onclick="recalcAllPurchaseRows()">✨ Auto-Price All Rows</button>
+            </div>
+        </div>
+
         <div class="panel-header" style="margin-bottom:12px;">
             <h3>Purchased Items</h3>
             <button type="button" class="btn btn-outline btn-sm" onclick="addPurchaseRow()">+ Add Item</button>
@@ -59,10 +72,11 @@
                 <thead>
                     <tr>
                         <th>Jewellery Item</th>
-                        <th style="width:120px;">Quantity</th>
-                        <th style="width:180px;">Unit Cost (₹)</th>
-                        <th style="width:180px;">Line Subtotal</th>
-                        <th style="width:80px;">Remove</th>
+                        <th style="width:120px;">Weight (g)</th>
+                        <th style="width:100px;">Quantity</th>
+                        <th style="width:200px;">Unit Cost (₹)</th>
+                        <th style="width:160px;">Line Subtotal</th>
+                        <th style="width:70px;">Remove</th>
                     </tr>
                 </thead>
                 <tbody id="purchaseLinesBody"></tbody>
@@ -106,6 +120,7 @@
 {% block scripts %}
 <script>
 const PURCHASE_ITEMS = {{ items | tojson }};
+const purchaseTimers = new WeakMap();
 
 function addPurchaseRow() {
     const tbody = document.getElementById('purchaseLinesBody');
@@ -113,15 +128,21 @@ function addPurchaseRow() {
 
     let opts = '<option value="">Select Item...</option>';
     PURCHASE_ITEMS.forEach((it) => {
-        opts += `<option value="${it.item_id}" data-price="${it.selling_price}">
-            ${it.item_code} — ${it.item_name} (Current Stock: ${it.stock_quantity})
+        opts += `<option value="${it.item_id}" data-price="${it.selling_price}" data-gross="${it.gross_weight}" data-stone="${it.stone_weight}" data-making="${it.making_charges}" data-metal="${it.metal_type}" data-purity="${it.purity}" data-name="${it.item_name}">
+            ${it.item_code} — ${it.item_name} (${it.metal_type} ${it.purity}, ${it.gross_weight}g, Stock: ${it.stock_quantity})
         </option>`;
     });
 
     tr.innerHTML = `
         <td><select name="item_id[]" onchange="onPurchaseItemChange(this)" required>${opts}</select></td>
+        <td><input type="number" step="0.001" min="0.001" class="purchase-weight-input" placeholder="g" oninput="onPurchaseWeightInput(this)"></td>
         <td><input type="number" name="quantity[]" value="1" min="1" oninput="recalcPurchase()" required></td>
-        <td><input type="number" step="0.01" min="0" name="unit_price[]" value="0" oninput="recalcPurchase()" required></td>
+        <td>
+            <div style="display:flex;gap:6px;align-items:center;">
+                <input type="number" step="0.01" min="0" name="unit_price[]" value="0" oninput="recalcPurchase()" required>
+                <button type="button" class="btn btn-outline btn-sm" title="Calculate unit cost from weight via Gemini" onclick="calcPurchaseRowPrice(this.closest('tr'))">✨</button>
+            </div>
+        </td>
         <td class="p-sub" style="color:var(--gold-light);font-weight:600;">₹ 0.00</td>
         <td><button type="button" class="btn btn-danger btn-sm" onclick="this.closest('tr').remove();recalcPurchase();">✕</button></td>
     `;
@@ -131,10 +152,84 @@ function addPurchaseRow() {
 function onPurchaseItemChange(sel) {
     const opt = sel.options[sel.selectedIndex];
     const row = sel.closest('tr');
-    if (opt && opt.dataset.price) {
+    const weightInput = row.querySelector('.purchase-weight-input');
+    if (opt && opt.dataset.gross && weightInput) {
+        weightInput.value = opt.dataset.gross;
+        calcPurchaseRowPrice(row);
+    } else if (opt && opt.dataset.price) {
         row.querySelector('input[name="unit_price[]"]').value = opt.dataset.price;
     }
     recalcPurchase();
+}
+
+function onPurchaseWeightInput(input) {
+    const row = input.closest('tr');
+    clearTimeout(purchaseTimers.get(row));
+    purchaseTimers.set(row, setTimeout(() => calcPurchaseRowPrice(row), 450));
+}
+
+async function calcPurchaseRowPrice(row) {
+    const sel = row.querySelector('select[name="item_id[]"]');
+    const opt = sel && sel.options[sel.selectedIndex];
+    const weightVal = parseFloat(row.querySelector('.purchase-weight-input').value);
+    const statusEl = document.getElementById('purchaseGeminiStatus');
+    if (!weightVal || weightVal <= 0) return;
+
+    const metal = (opt && opt.dataset.metal) || 'Gold';
+    const purity = (opt && opt.dataset.purity) || '22K';
+    const stone = (opt && parseFloat(opt.dataset.stone)) || 0;
+    const itemName = (opt && opt.dataset.name) || 'Jewellery Batch';
+
+    if (statusEl) {
+        statusEl.style.color = 'var(--text-muted)';
+        statusEl.textContent = `✨ Calculating purchase cost for ${itemName} (${weightVal}g ${metal} ${purity})...`;
+    }
+    try {
+        const res = await window.GeminiPricing.calculateFromWeight({
+            metal_type: metal,
+            purity: purity,
+            gross_weight: weightVal,
+            stone_weight: Math.min(stone, weightVal),
+            making_charges: null,
+            mode: 'purchase',
+            item_name: itemName,
+        });
+        row.querySelector('input[name="unit_price[]"]').value = Number(res.calculated_price).toFixed(2);
+        recalcPurchase();
+        if (statusEl) {
+            statusEl.style.color = 'var(--success)';
+            statusEl.textContent = `[${res.powered_by === 'gemini' ? 'Gemini AI' : 'Rate Engine'}] ${res.explanation}`;
+        }
+    } catch (err) {
+        if (statusEl) {
+            statusEl.style.color = 'var(--danger)';
+            statusEl.textContent = err.message;
+        }
+    }
+}
+
+async function recalcAllPurchaseRows() {
+    const rows = Array.from(document.querySelectorAll('#purchaseLinesBody tr'));
+    for (const row of rows) {
+        await calcPurchaseRowPrice(row);
+    }
+}
+
+async function refreshPurchaseRates(btn) {
+    const statusEl = document.getElementById('purchaseGeminiStatus');
+    try {
+        const res = await window.GeminiPricing.refreshLiveRates(btn);
+        if (statusEl) {
+            statusEl.style.color = 'var(--success)';
+            statusEl.textContent = res.market_summary || 'Live metal rates updated!';
+        }
+        await recalcAllPurchaseRows();
+    } catch (err) {
+        if (statusEl) {
+            statusEl.style.color = 'var(--danger)';
+            statusEl.textContent = err.message;
+        }
+    }
 }
 
 function recalcPurchase() {
