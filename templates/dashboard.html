@@ -1,15 +1,69 @@
 {% extends "base.html" %}
 {% block title %}Dashboard | LUXE JEWELS{% endblock %}
-{% block page_title %}Executive Dashboard{% endblock %}
-{% block page_subtitle %}Real-time inventory, sales analytics &amp; 3D jewellery showcase{% endblock %}
+{% block page_title %}LUXE JEWELS Atelier{% endblock %}
+{% block page_subtitle %}London Gold-inspired luxury showcase, live bullion pricing &amp; full jewellery ERP{% endblock %}
 
 {% block header_actions %}
-<a href="{{ url_for('new_sale') }}" class="btn btn-gold">+ New Sale</a>
 <a href="{{ url_for('studio_3d') }}" class="btn btn-outline">💠 3D Studio</a>
+<a href="{{ url_for('new_sale') }}" class="btn btn-gold">+ New Sale</a>
 {% endblock %}
 
 {% block content %}
-<section class="cards-grid">
+<!-- London Gold Editorial Hero + Live Real Photo 3D Structure Showcase -->
+<section class="lg-hero reveal">
+    <div>
+        <span class="lg-eyebrow-pill">✦ PREMIER FINE JEWELLERY ATELIER</span>
+        <h2 class="lg-hero-title">Where Beauty<br>Becomes<br>Legacy</h2>
+        <p class="lg-hero-sub">
+            Discover exceptional craftsmanship across curated gold, diamond, and platinum creations — backed by real-time Gemini bullion pricing and interactive 3D photo-structure inspection.
+        </p>
+        <div class="lg-hero-ctas">
+            <a href="{{ url_for('inventory') }}" class="btn btn-gold" style="padding:12px 22px;">Explore Inventory →</a>
+            <a href="{{ url_for('studio_3d') }}" class="btn btn-outline" style="padding:12px 22px;">💠 Photo-to-3D Studio</a>
+        </div>
+        <div class="lg-chip-row">
+            <a href="{{ url_for('inventory', metal='Gold') }}" class="lg-chip">Gold Jewelry</a>
+            <a href="{{ url_for('inventory', metal='Diamond') }}" class="lg-chip">Diamonds</a>
+            <a href="{{ url_for('inventory', metal='Platinum') }}" class="lg-chip">Platinum</a>
+            <a href="{{ url_for('inventory', metal='Silver') }}" class="lg-chip">Silver</a>
+            <a href="{{ url_for('add_product') }}" class="lg-chip">+ Import Item Link</a>
+        </div>
+    </div>
+
+    <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap;">
+            <span class="lg-eyebrow">3D Photo Structure • Glass Showcase</span>
+            <select id="dash3dSelect" onchange="switchDashJewel(this.value)" style="width:auto;min-width:190px;">
+                {% for item in items %}
+                <option value="{{ item.item_id }}">{{ item.item_code }} — {{ item.item_name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="jewel-stage-wrap">
+            <div class="stage-hud-top">
+                <span class="stage-chip" id="dash3dBadge">✨ Loading...</span>
+                <span class="stage-chip">🖱️ Drag &amp; Zoom</span>
+            </div>
+            <canvas id="dashJewelCanvas" class="jewel-canvas" style="height:330px;"></canvas>
+            <div class="stage-controls-bar">
+                <div class="stage-btn-group">
+                    <button type="button" class="stage-btn active" id="dashSpinBtn" onclick="toggleDashSpin()">⟳ Auto Spin</button>
+                    <button type="button" class="stage-btn active" id="dashGlassBtn" onclick="toggleDashGlass()">🧊 Glass</button>
+                    <button type="button" class="stage-btn" id="dashPhotoModeBtn" onclick="toggleDashPhoto3D()">📷 Photo 3D</button>
+                    <button type="button" class="stage-btn" id="dashWireBtn" onclick="toggleDashWire()">🕸 Wireframe</button>
+                </div>
+                <div class="stage-btn-group">
+                    <button type="button" class="stage-btn" onclick="dashViewer && dashViewer.setCameraPreset('iso')">Iso</button>
+                    <button type="button" class="stage-btn" onclick="dashViewer && dashViewer.setCameraPreset('front')">Front</button>
+                    <button type="button" class="stage-btn" onclick="openDashItemFullModal()">🔍 Deep Analyze</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- KPI Cards -->
+<section class="cards-grid" style="margin-top:22px;">
     <div class="tilt-card stat-card reveal">
         <div class="stat-top">
             <span class="stat-label">Total Products</span>
@@ -51,7 +105,8 @@
 <section class="panel reveal" style="margin-top:22px;">
     <div class="panel-header" style="margin-bottom:8px;">
         <div>
-            <h2>Live Precious Metal Rates <span class="badge {% if gemini_configured %}badge-success{% else %}badge-warning{% endif %}" style="margin-left:8px;">{% if gemini_configured %}Gemini Connected{% else %}Set API Key in Settings{% endif %}</span></h2>
+            <span class="lg-eyebrow">Live Market Pricing</span>
+            <h2 style="margin-top:4px;">Precious Metal Rates <span class="badge {% if gemini_configured %}badge-success{% else %}badge-warning{% endif %}" style="margin-left:8px;">{% if gemini_configured %}Gemini Connected{% else %}Set API Key in Settings{% endif %}</span></h2>
             <p id="dashRatesSummary" style="color:var(--text-muted);font-size:12.5px;margin-top:4px;">
                 {{ last_rate_sync_summary or 'Click Refresh Live Rates to fetch today’s real-time Indian bullion prices via Gemini + Google Search.' }}
             </p>
@@ -75,42 +130,49 @@
     </div>
 </section>
 
+<!-- Curated Creations Showcase (London Gold 4-Column Product Grid) -->
+<section class="panel reveal">
+    <div class="panel-header">
+        <div>
+            <span class="lg-eyebrow">Just Arrived</span>
+            <h2 style="margin-top:4px;">Signature Creations</h2>
+        </div>
+        <a href="{{ url_for('inventory') }}" class="btn btn-outline btn-sm">View All Inventory →</a>
+    </div>
+    <div class="lg-product-grid">
+        {% for item in items[:4] %}
+        <article class="lg-product-card">
+            <div class="lg-product-media">
+                {% if item.image_url %}
+                <img src="{{ item.image_url }}" alt="{{ item.item_name }}" loading="lazy">
+                {% else %}
+                <div style="text-align:center;padding:20px;">
+                    <div style="font-size:44px;margin-bottom:6px;">
+                        {% if 'ring' in item.item_name.lower() %}💍{% elif 'neck' in item.item_name.lower() or 'pendant' in item.item_name.lower() %}📿{% elif 'brace' in item.item_name.lower() or 'bangle' in item.item_name.lower() %}⭕{% else %}💎{% endif %}
+                    </div>
+                    <span class="lg-eyebrow">{{ item.metal_type }} • {{ item.purity }}</span>
+                </div>
+                {% endif %}
+                <span class="lg-media-badge">{{ item.purity }} {{ item.metal_type }}</span>
+                <button type="button" class="lg-wish-btn" onclick="openJewel3DModal({{ item | tojson }})" title="3D Inspect">💠</button>
+            </div>
+            <div class="lg-product-body">
+                <span class="lg-eyebrow" style="font-size:10px;">{{ item.category_name }} Collection</span>
+                <h3 class="lg-product-title">{{ item.item_name }}</h3>
+                <div class="lg-product-meta">{{ "%.3f"|format(item.gross_weight) }} g • Stock: {{ item.stock_quantity }}</div>
+                <div class="lg-product-price">₹ {{ "{:,.2f}".format(item.selling_price) }}</div>
+                <div class="lg-product-actions">
+                    <a href="{{ url_for('product_detail_page', item_id=item.item_id) }}" style="color:var(--gold-light);font-size:12.5px;font-weight:600;text-decoration:none;">View Details ›</a>
+                    <button type="button" class="btn btn-outline btn-sm" onclick='openJewel3DModal({{ item | tojson }})'>3D View</button>
+                </div>
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+</section>
+
 <div class="grid-2" style="margin-top:26px;">
-    <!-- Interactive 3D Showcase right on Dashboard -->
-    <section class="panel panel-hero reveal" style="margin-top:0;">
-        <div class="panel-header">
-            <div>
-                <h2>Interactive 3D Jewel Showcase</h2>
-                <p style="color:var(--text-muted);font-size:13px;margin-top:4px;">Drag to rotate 360° &amp; inspect craftsmanship</p>
-            </div>
-            <select id="dash3dSelect" onchange="switchDashJewel(this.value)" style="width:auto;min-width:190px;">
-                {% for item in items %}
-                <option value="{{ item.item_id }}">{{ item.item_code }} — {{ item.item_name }}</option>
-                {% endfor %}
-            </select>
-        </div>
-
-        <div class="jewel-stage-wrap">
-            <div class="stage-hud-top">
-                <span class="stage-chip" id="dash3dBadge">✨ Loading...</span>
-                <span class="stage-chip">🖱️ Drag &amp; Zoom</span>
-            </div>
-            <canvas id="dashJewelCanvas" class="jewel-canvas" style="height:330px;"></canvas>
-            <div class="stage-controls-bar">
-                <div class="stage-btn-group">
-                    <button type="button" class="stage-btn active" id="dashSpinBtn" onclick="toggleDashSpin()">⟳ Auto Spin</button>
-                    <button type="button" class="stage-btn" id="dashWireBtn" onclick="toggleDashWire()">🕸 Wireframe</button>
-                </div>
-                <div class="stage-btn-group">
-                    <button type="button" class="stage-btn" onclick="dashViewer && dashViewer.setCameraPreset('iso')">Iso</button>
-                    <button type="button" class="stage-btn" onclick="dashViewer && dashViewer.setCameraPreset('top')">Top</button>
-                    <button type="button" class="stage-btn" onclick="openDashItemFullModal()">🔍 Deep Analyze</button>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- Low Stock & Quick Actions -->
+    <!-- Low Stock Watchlist -->
     <section class="panel reveal" style="margin-top:0;">
         <div class="panel-header">
             <h2>Low Stock Watchlist</h2>
@@ -155,49 +217,47 @@
             <a href="{{ url_for('reports') }}" class="btn btn-outline">View Reports</a>
         </div>
     </section>
-</div>
 
-<!-- Recent Sales -->
-<section class="panel reveal">
-    <div class="panel-header">
-        <h2>Recent Sales Invoices</h2>
-        <a href="{{ url_for('sales') }}" class="btn btn-outline btn-sm">All Sales →</a>
-    </div>
-    <div class="table-wrap">
-        <table class="luxe-table">
-            <thead>
-                <tr>
-                    <th>Invoice</th>
-                    <th>Customer</th>
-                    <th>Date</th>
-                    <th>Total Amount</th>
-                    <th>Payment</th>
-                    <th>Action</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for s in recent_sales %}
-                <tr>
-                    <td><strong>{{ s.invoice_number }}</strong></td>
-                    <td>{{ s.customer_name }}</td>
-                    <td>{{ s.sale_date }}</td>
-                    <td style="color:var(--gold-light);font-weight:600;">₹ {{ "{:,.2f}".format(s.total_amount) }}</td>
-                    <td>
-                        <span class="badge {% if s.payment_status == 'Paid' %}badge-success{% elif s.payment_status == 'Partial' %}badge-warning{% else %}badge-danger{% endif %}">
-                            {{ s.payment_status }}
-                        </span>
-                    </td>
-                    <td>
-                        <a href="{{ url_for('sale_detail', sale_id=s.sale_id) }}" class="btn btn-outline btn-sm">Invoice</a>
-                    </td>
-                </tr>
-                {% else %}
-                <tr><td colspan="6" style="color:var(--text-muted);text-align:center;">No sales recorded yet.</td></tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-</section>
+    <!-- Recent Sales -->
+    <section class="panel reveal" style="margin-top:0;">
+        <div class="panel-header">
+            <h2>Recent Sales Invoices</h2>
+            <a href="{{ url_for('sales') }}" class="btn btn-outline btn-sm">All Sales →</a>
+        </div>
+        <div class="table-wrap">
+            <table class="luxe-table">
+                <thead>
+                    <tr>
+                        <th>Invoice</th>
+                        <th>Customer</th>
+                        <th>Total</th>
+                        <th>Payment</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in recent_sales %}
+                    <tr>
+                        <td><strong>{{ s.invoice_number }}</strong></td>
+                        <td>{{ s.customer_name }}<br><small style="color:var(--text-muted);">{{ s.sale_date }}</small></td>
+                        <td style="color:var(--gold-light);font-weight:600;">₹ {{ "{:,.2f}".format(s.total_amount) }}</td>
+                        <td>
+                            <span class="badge {% if s.payment_status == 'Paid' %}badge-success{% elif s.payment_status == 'Partial' %}badge-warning{% else %}badge-danger{% endif %}">
+                                {{ s.payment_status }}
+                            </span>
+                        </td>
+                        <td>
+                            <a href="{{ url_for('sale_detail', sale_id=s.sale_id) }}" class="btn btn-outline btn-sm">Invoice</a>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="5" style="color:var(--text-muted);text-align:center;">No sales recorded yet.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
 {% endblock %}
 
 {% block scripts %}

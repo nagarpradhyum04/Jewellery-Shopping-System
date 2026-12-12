@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}{{ item.item_name }} | LUXE JEWELS{% endblock %}
+{% block page_title %}{{ item.item_name }}{% endblock %}
+{% block page_subtitle %}{{ item.category_name }} Collection • {{ item.metal_type }} {{ item.purity }} • Code {{ item.item_code }}{% endblock %}
+
+{% block header_actions %}
+<a href="{{ url_for('inventory') }}" class="btn btn-outline">← Back to Inventory</a>
+<a href="{{ url_for('edit_product', item_id=item.item_id) }}" class="btn btn-outline">Edit Piece</a>
+<a href="{{ url_for('new_sale') }}" class="btn btn-gold">+ Create Sale Invoice</a>
+{% endblock %}
+
+{% block content %}
+<div class="grid-2" style="align-items:start;">
+    <!-- Media & Interactive 3D Stage -->
+    <section class="panel panel-hero reveal" style="margin-top:0;">
+        <div class="panel-header" style="margin-bottom:14px;">
+            <span class="lg-eyebrow-pill">{{ item.purity }} {{ item.metal_type }}</span>
+            <div style="display:flex;gap:8px;">
+                {% if item.image_url %}
+                <button type="button" class="btn btn-outline btn-sm" id="showPhotoBtn" onclick="switchDetailMedia('photo')">📷 Photo</button>
+                {% endif %}
+                <button type="button" class="btn btn-gold btn-sm" id="show3dBtn" onclick="switchDetailMedia('3d')">💠 Interactive 3D</button>
+            </div>
+        </div>
+
+        {% if item.image_url %}
+        <div id="detailPhotoWrap" style="border-radius:16px;overflow:hidden;border:1px solid var(--border-subtle);background:#08080a;margin-bottom:12px;">
+            <img src="{{ item.image_url }}" alt="{{ item.item_name }}" style="width:100%;max-height:430px;object-fit:contain;display:block;margin:0 auto;">
+        </div>
+        {% endif %}
+
+        <div id="detail3dWrap" class="jewel-stage-wrap" {% if item.image_url %}style="display:none;"{% endif %}>
+            <div class="stage-hud-top">
+                <span class="stage-chip">✨ {{ item.purity }} {{ item.metal_type }}</span>
+                <span class="stage-chip">🖱️ Drag 360° • Zoom</span>
+            </div>
+            <canvas id="detailJewelCanvas" class="jewel-canvas" style="height:410px;"></canvas>
+            <div class="stage-controls-bar">
+                <div class="stage-btn-group">
+                    <button type="button" class="stage-btn active" onclick="detailViewer && detailViewer.setAutoRotate(!detailViewer.autoRotate)">⟳ Auto Spin</button>
+                    <button type="button" class="stage-btn active" id="detailGlassBtn" onclick="toggleDetailGlass()">🧊 Glass</button>
+                    <button type="button" class="stage-btn" onclick="detailViewer && detailViewer.setWireframe(!detailViewer.wireframe)">🕸 Wireframe</button>
+                </div>
+                <div class="stage-btn-group">
+                    <button type="button" class="stage-btn" onclick="detailViewer && detailViewer.setCameraPreset('iso')">Iso</button>
+                    <button type="button" class="stage-btn" onclick="detailViewer && detailViewer.setCameraPreset('front')">Front</button>
+                    <button type="button" class="stage-btn" onclick="detailViewer && detailViewer.exportOBJ('luxe-{{ item.item_code }}.obj')">⬇️ .OBJ</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Editorial Specs & Valuation -->
+    <section class="panel reveal" style="margin-top:0;">
+        <span class="lg-eyebrow">{{ item.category_name }} Collection</span>
+        <h2 style="font-family:'Playfair Display',Georgia,serif;font-size:32px;color:var(--text-primary);margin:8px 0 6px;">{{ item.item_name }}</h2>
+        <div style="font-size:28px;font-weight:700;color:var(--gold-light);margin-bottom:14px;">
+            ₹ {{ "{:,.2f}".format(item.selling_price) }}
+        </div>
+        <p style="color:var(--text-muted);font-size:14px;line-height:1.7;margin-bottom:20px;">
+            {{ item.description or 'Crafted with hallmark-grade precision and verified metal purity.' }}
+        </p>
+
+        <div class="spec-list">
+            <div class="spec-box"><span>Metal &amp; Purity</span><strong>{{ item.metal_type }} ({{ item.purity }})</strong></div>
+            <div class="spec-box"><span>Availability</span><strong>{% if item.stock_quantity > 0 %}{{ item.stock_quantity }} in Vault{% else %}Out of Stock{% endif %}</strong></div>
+            <div class="spec-box"><span>Gross Weight</span><strong>{{ "%.3f"|format(item.gross_weight) }} g</strong></div>
+            <div class="spec-box"><span>Stone / Net Metal</span><strong>{{ "%.3f"|format(item.stone_weight) }} g / {{ "%.3f"|format([0, item.gross_weight - item.stone_weight]|max) }} g</strong></div>
+            <div class="spec-box"><span>Making Charges</span><strong>₹ {{ "{:,.2f}".format(item.making_charges) }}</strong></div>
+            <div class="spec-box"><span>Item Code</span><strong>{{ item.item_code }}</strong></div>
+        </div>
+
+        <div style="margin-top:20px;display:flex;gap:10px;flex-wrap:wrap;">
+            <a href="{{ url_for('new_sale') }}" class="btn btn-gold">Create Sale Invoice</a>
+            <a href="{{ url_for('studio_3d', item_id=item.item_id) }}" class="btn btn-outline">Open in 3D Studio</a>
+            {% if item.source_url %}
+            <a href="{{ item.source_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-outline">🔗 Original Item Link ↗</a>
+            {% endif %}
+        </div>
+    </section>
+</div>
+
+{% if related_items %}
+<section class="panel reveal">
+    <div class="panel-header">
+        <div>
+            <span class="lg-eyebrow">Handpicked For You</span>
+            <h2 style="margin-top:4px;">Complementary Pieces</h2>
+        </div>
+        <a href="{{ url_for('inventory') }}" class="btn btn-outline btn-sm">All Pieces →</a>
+    </div>
+    <div class="lg-product-grid">
+        {% for rel in related_items %}
+        <article class="lg-product-card">
+            <div class="lg-product-media">
+                {% if rel.image_url %}
+                <img src="{{ rel.image_url }}" alt="{{ rel.item_name }}" loading="lazy">
+                {% else %}
+                <div style="font-size:40px;">💎</div>
+                {% endif %}
+                <span class="lg-media-badge">{{ rel.purity }} {{ rel.metal_type }}</span>
+            </div>
+            <div class="lg-product-body">
+                <span class="lg-eyebrow" style="font-size:10px;">{{ rel.category_name }}</span>
+                <h3 class="lg-product-title">{{ rel.item_name }}</h3>
+                <div class="lg-product-price">₹ {{ "{:,.2f}".format(rel.selling_price) }}</div>
+                <div class="lg-product-actions">
+                    <a href="{{ url_for('product_detail_page', item_id=rel.item_id) }}" style="color:var(--gold-light);font-size:12.5px;font-weight:600;text-decoration:none;">View Details ›</a>
+                </div>
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+const DETAIL_ITEM = {{ item | tojson }};
+let detailViewer = null;
+
+function initDetail3D() {
+    if (detailViewer) {
+        detailViewer.resize();
+        return;
+    }
+    const canvas = document.getElementById('detailJewelCanvas');
+    if (!canvas) return;
+    detailViewer = new Jewel3DViewer(canvas, { autoRotate: true });
+    detailViewer.loadItem(DETAIL_ITEM);
+}
+
+function toggleDetailGlass() {
+    if (!detailViewer) return;
+    detailViewer.setGlassEffect(!detailViewer.glassEffect);
+    const btn = document.getElementById('detailGlassBtn');
+    if (btn) btn.classList.toggle('active', detailViewer.glassEffect);
+}
+
+function switchDetailMedia(mode) {
+    const photoWrap = document.getElementById('detailPhotoWrap');
+    const wrap3d = document.getElementById('detail3dWrap');
+    if (mode === 'photo' && photoWrap) {
+        photoWrap.style.display = 'block';
+        wrap3d.style.display = 'none';
+    } else {
+        if (photoWrap) photoWrap.style.display = 'none';
+        wrap3d.style.display = 'block';
+        setTimeout(initDetail3D, 30);
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    if (!DETAIL_ITEM.image_url) {
+        initDetail3D();
+    }
+});
+</script>
+{% endblock %}

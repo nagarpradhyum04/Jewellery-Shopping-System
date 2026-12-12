@@ -19,6 +19,7 @@
                     <div class="stage-controls-bar">
                         <div class="stage-btn-group">
                             <button type="button" class="stage-btn active" id="m3dAutoBtn" onclick="toggleModalAutoRotate()">⟳ Auto Spin</button>
+                            <button type="button" class="stage-btn active" id="m3dGlassBtn" onclick="toggleModalGlass()">🧊 Glass</button>
                             <button type="button" class="stage-btn" id="m3dWireBtn" onclick="toggleModalWireframe()">🕸 CAD Wireframe</button>
                         </div>
                         <div class="stage-btn-group">
@@ -99,6 +100,7 @@
 let modalViewer = null;
 let modalAutoSpin = true;
 let modalWire = false;
+let modalGlass = true;
 
 function openJewel3DModal(item) {
     const modal = document.getElementById('jewel3dModal');
@@ -143,6 +145,14 @@ function toggleModalWireframe() {
     modalWire = !modalWire;
     modalViewer.setWireframe(modalWire);
     document.getElementById('m3dWireBtn').classList.toggle('active', modalWire);
+}
+
+function toggleModalGlass() {
+    if (!modalViewer) return;
+    modalGlass = !modalGlass;
+    modalViewer.setGlassEffect(modalGlass);
+    const btn = document.getElementById('m3dGlassBtn');
+    if (btn) btn.classList.toggle('active', modalGlass);
 }
 
 function setModalExplode(val) {

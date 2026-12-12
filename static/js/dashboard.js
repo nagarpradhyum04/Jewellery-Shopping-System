@@ -1,6 +1,8 @@
 let dashViewer = null;
 let dashSpin = true;
 let dashWire = false;
+let dashGlass = true;
+let dashPhotoMode = false;
 let currentDashItem = null;
 
 async function loadDashboard() {
@@ -33,11 +35,19 @@ function switchDashJewel(itemId) {
     const item = items.find((i) => String(i.item_id) === String(itemId));
     if (!item || !dashViewer) return;
     currentDashItem = item;
-    dashViewer.loadItem(item);
+    dashViewer.loadItem(item, { preferPhoto3D: dashPhotoMode });
     const badge = document.getElementById('dash3dBadge');
     if (badge) {
         badge.textContent = `✨ ${item.purity || ''} ${item.metal_type} • ₹ ${Number(item.selling_price).toLocaleString('en-IN')}`;
     }
+}
+
+function toggleDashPhoto3D() {
+    if (!dashViewer || !currentDashItem) return;
+    dashPhotoMode = !dashPhotoMode;
+    dashViewer.loadItem(currentDashItem, { preferPhoto3D: dashPhotoMode });
+    const btn = document.getElementById('dashPhotoModeBtn');
+    if (btn) btn.classList.toggle('active', dashPhotoMode);
 }
 
 function toggleDashSpin() {
@@ -52,6 +62,14 @@ function toggleDashWire() {
     dashWire = !dashWire;
     dashViewer.setWireframe(dashWire);
     document.getElementById('dashWireBtn').classList.toggle('active', dashWire);
+}
+
+function toggleDashGlass() {
+    if (!dashViewer) return;
+    dashGlass = !dashGlass;
+    dashViewer.setGlassEffect(dashGlass);
+    const btn = document.getElementById('dashGlassBtn');
+    if (btn) btn.classList.toggle('active', dashGlass);
 }
 
 function openDashItemFullModal() {

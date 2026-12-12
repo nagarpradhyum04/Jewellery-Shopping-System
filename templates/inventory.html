@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Inventory | LUXE JEWELS{% endblock %}
 {% block page_title %}Jewellery Inventory{% endblock %}
-{% block page_subtitle %}Browse pieces, inspect designs in 360° 3D &amp; manage stock levels{% endblock %}
+{% block page_subtitle %}Manage fine jewellery pieces, photos, 3D models &amp; stock levels{% endblock %}
 
 {% block header_actions %}
-<a href="{{ url_for('add_product') }}" class="btn btn-gold">+ Add New Product</a>
+<button type="button" class="btn btn-outline" id="invViewToggleBtn" onclick="toggleInventoryView()">🖼️ Gallery View</button>
+<a href="{{ url_for('add_product') }}" class="btn btn-gold">+ Add / Import Product</a>
 {% endblock %}
 
 {% block content %}
@@ -22,7 +23,7 @@
             </select>
             <select name="metal">
                 <option value="">All Metals</option>
-                {% for m in ['Gold', 'Silver', 'Platinum', 'Diamond'] %}
+                {% for m in ['Gold', 'Silver', 'Platinum', 'Diamond', 'Gemstone'] %}
                 <option value="{{ m }}" {% if metal_filter == m %}selected{% endif %}>{{ m }}</option>
                 {% endfor %}
             </select>
@@ -34,7 +35,37 @@
         <span class="badge badge-gold">{{ items|length }} Pieces</span>
     </form>
 
-    <div class="table-wrap">
+    <!-- Luxury Gallery View -->
+    <div id="invGalleryView" class="lg-product-grid" style="display:none;margin-top:18px;">
+        {% for item in items %}
+        <article class="lg-product-card">
+            <div class="lg-product-media">
+                {% if item.image_url %}
+                <img src="{{ item.image_url }}" alt="{{ item.item_name }}" loading="lazy">
+                {% else %}
+                <div style="font-size:42px;">💎</div>
+                {% endif %}
+                <span class="lg-media-badge">{{ item.item_code }}</span>
+            </div>
+            <div class="lg-product-body">
+                <span class="lg-eyebrow" style="font-size:10px;">{{ item.category_name }} • {{ item.purity }} {{ item.metal_type }}</span>
+                <h3 class="lg-product-title">{{ item.item_name }}</h3>
+                <div class="lg-product-meta">{{ "%.3f"|format(item.gross_weight) }} g • Stock: {{ item.stock_quantity }}</div>
+                <div class="lg-product-price">₹ {{ "{:,.2f}".format(item.selling_price) }}</div>
+                <div class="lg-product-actions">
+                    <a href="{{ url_for('product_detail_page', item_id=item.item_id) }}" style="color:var(--gold-light);font-size:12px;font-weight:600;text-decoration:none;">Details ›</a>
+                    <div style="display:flex;gap:6px;">
+                        <button type="button" class="btn btn-gold btn-sm" onclick='openJewel3DModal({{ item | tojson }})'>💠 3D</button>
+                        <a href="{{ url_for('edit_product', item_id=item.item_id) }}" class="btn btn-outline btn-sm">Edit</a>
+                    </div>
+                </div>
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+
+    <!-- ERP Table View -->
+    <div id="invTableView" class="table-wrap">
         <table class="luxe-table">
             <thead>
                 <tr>
@@ -52,7 +83,19 @@
                 {% for item in items %}
                 <tr>
                     <td><code>{{ item.item_code }}</code></td>
-                    <td><strong>{{ item.item_name }}</strong></td>
+                    <td>
+                        <div style="display:flex;align-items:center;gap:10px;">
+                            {% if item.image_url %}
+                            <img src="{{ item.image_url }}" alt="" style="width:36px;height:36px;border-radius:8px;object-fit:cover;border:1px solid var(--border-subtle);">
+                            {% endif %}
+                            <div>
+                                <a href="{{ url_for('product_detail_page', item_id=item.item_id) }}" style="color:var(--text-primary);text-decoration:none;"><strong>{{ item.item_name }}</strong></a>
+                                {% if item.source_url %}
+                                <div><a href="{{ item.source_url }}" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--gold-light);">🔗 Reference Link</a></div>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </td>
                     <td><span class="badge badge-info">{{ item.category_name }}</span></td>
                     <td>{{ item.metal_type }} ({{ item.purity }})</td>
                     <td>{{ "%.3f"|format(item.gross_weight) }} g</td>
@@ -85,4 +128,31 @@
         </table>
     </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function setInventoryView(mode) {
+    const gallery = document.getElementById('invGalleryView');
+    const table = document.getElementById('invTableView');
+    const btn = document.getElementById('invViewToggleBtn');
+    if (mode === 'gallery') {
+        gallery.style.display = 'grid';
+        table.style.display = 'none';
+        btn.textContent = '📋 Table View';
+    } else {
+        gallery.style.display = 'none';
+        table.style.display = 'block';
+        btn.textContent = '🖼️ Gallery View';
+    }
+    localStorage.setItem('luxe_inv_view', mode);
+}
+function toggleInventoryView() {
+    const cur = localStorage.getItem('luxe_inv_view') || 'table';
+    setInventoryView(cur === 'gallery' ? 'table' : 'gallery');
+}
+document.addEventListener('DOMContentLoaded', () => {
+    setInventoryView(localStorage.getItem('luxe_inv_view') || 'table');
+});
+</script>
 {% endblock %}

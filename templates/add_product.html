@@ -26,7 +26,21 @@
             </div>
         </div>
 
-        <form method="POST" id="productForm" onsubmit="return validateProductClient()">
+        <div class="gemini-bar" style="flex-direction:column;align-items:stretch;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                <div>
+                    <strong style="color:var(--gold-light);">🔗 Import Real Jewellery Item from Link</strong>
+                    <div style="font-size:12px;color:var(--text-muted);">Paste a product page URL or image URL to auto-fill title, photo, specs &amp; 3D preview.</div>
+                </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input type="url" id="importLinkInput" placeholder="https://example.com/product/gold-diamond-ring" style="flex:1;min-width:220px;">
+                <button type="button" class="btn btn-gold btn-sm" onclick="importFromProductLink(this)">⚡ Import Link</button>
+            </div>
+            <div id="importLinkStatus" class="gemini-status-line" style="margin-top:0;"></div>
+        </div>
+
+        <form method="POST" enctype="multipart/form-data" id="productForm" onsubmit="return validateProductClient()">
             <div class="form-grid">
                 <div class="form-group">
                     <label>Item Code</label>
@@ -93,6 +107,18 @@
                     <div id="priceCalcStatus" class="gemini-status-line"></div>
                     <div id="weightGuardMsg" class="gemini-status-line error" style="display:none;"></div>
                 </div>
+                <div class="form-group">
+                    <label>Product Photo URL (Optional)</label>
+                    <input type="url" name="image_url" id="pImageUrl" value="{{ form_data.image_url if form_data else '' }}" placeholder="https://.../ring.jpg" oninput="syncImageThumb(this.value)">
+                </div>
+                <div class="form-group">
+                    <label>Reference / Store Link (Optional)</label>
+                    <input type="url" name="source_url" id="pSourceUrl" value="{{ form_data.source_url if form_data else '' }}" placeholder="https://...">
+                </div>
+                <div class="form-group full-width">
+                    <label>Upload Product Photo (Optional — saved to gallery)</label>
+                    <input type="file" name="product_image" id="pFileUpload" accept="image/png,image/jpeg,image/webp,image/gif" onchange="handleAddProductPhoto(this.files[0])">
+                </div>
                 <div class="form-group full-width">
                     <label>Description</label>
                     <textarea name="description" id="pDesc" rows="3" placeholder="Craftsmanship details..." oninput="syncAddPreview()">{{ form_data.description if form_data else '' }}</textarea>
@@ -108,13 +134,24 @@
     <section class="panel panel-hero reveal" style="margin-top:0;">
         <div class="panel-header">
             <h2>Live 3D Preview</h2>
-            <span class="badge badge-gold">Auto-Generated</span>
+            <span class="badge badge-gold" id="addPreviewBadge">Auto-Generated</span>
         </div>
+
+        <div class="upload-dropzone" style="margin-bottom:14px;padding:12px;" onclick="document.getElementById('addPhotoInput').click()">
+            <div class="upload-thumb" id="addPhotoThumb" style="width:48px;height:48px;font-size:20px;">📷</div>
+            <div style="flex:1;">
+                <div style="font-weight:600;font-size:13px;" id="addPhotoLabel">Upload Jewellery Photo → Generate 3D &amp; Auto-Fill</div>
+                <div style="font-size:11.5px;color:var(--text-muted);">Builds 3D model and populates name, metal, purity, weight &amp; price</div>
+            </div>
+            <input type="file" id="addPhotoInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none;" onchange="handleAddProductPhoto(this.files[0])">
+        </div>
+        <div id="addPhoto3dStatus" class="gemini-status-line" style="margin-bottom:10px;"></div>
+
         <div class="jewel-stage-wrap">
             <canvas id="addPreviewCanvas" class="jewel-canvas" style="height:360px;"></canvas>
         </div>
         <p style="color:var(--text-muted);font-size:12.5px;margin-top:12px;">
-            As you type the product name (e.g. Ring, Necklace, Bracelet, Anklet, Earring) and select the metal, the 3D design preview updates live.
+            Upload a photo or type the product name and metal specs to preview the 3D jewellery design live.
         </p>
     </section>
 </div>
@@ -273,8 +310,180 @@ async function refreshProductRates(btn) {
     }
 }
 
+function syncImageThumb(url) {
+    const thumb = document.getElementById('addPhotoThumb');
+    if (!thumb) return;
+    if (url && url.startsWith('http')) {
+        thumb.innerHTML = `<img src="${url}" class="upload-thumb" style="width:48px;height:48px;border:none;">`;
+    }
+}
+
+async function importFromProductLink(btn) {
+    const url = (document.getElementById('importLinkInput').value || '').trim();
+    const statusEl = document.getElementById('importLinkStatus');
+    if (!url) {
+        statusEl.className = 'gemini-status-line error';
+        statusEl.textContent = 'Paste a jewellery product URL first.';
+        return;
+    }
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Importing...';
+    statusEl.className = 'gemini-status-line';
+    statusEl.textContent = 'Fetching product metadata & photo...';
+
+    try {
+        const resp = await fetch('/api/import-product-link', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || 'Import failed.');
+
+        if (data.suggested_name) document.getElementById('pName').value = data.suggested_name;
+        if (data.metal_type) document.getElementById('pMetal').value = data.metal_type;
+        if (data.purity) document.getElementById('pPurity').value = data.purity;
+        if (data.estimated_gross_weight) document.getElementById('pGross').value = data.estimated_gross_weight;
+        if (data.estimated_stone_weight !== undefined) document.getElementById('pStone').value = data.estimated_stone_weight;
+        if (data.description) document.getElementById('pDesc').value = data.description;
+        if (data.image_url) {
+            document.getElementById('pImageUrl').value = data.image_url;
+            syncImageThumb(data.image_url);
+        }
+        if (data.source_url) document.getElementById('pSourceUrl').value = data.source_url;
+
+        const catSelect = document.querySelector('select[name="category_id"]');
+        if (catSelect && data.metal_type) {
+            for (const opt of catSelect.options) {
+                if (opt.text.toLowerCase().includes(data.metal_type.toLowerCase())) {
+                    catSelect.value = opt.value;
+                    break;
+                }
+            }
+        }
+
+        if (addViewer && data.design_type) {
+            addViewer.buildFromBlueprint(data);
+        } else {
+            syncAddPreview();
+        }
+        updateClientChecks();
+
+        if (data.selling_price && Number(data.selling_price) > 0) {
+            document.getElementById('pPrice').value = Number(data.selling_price).toFixed(2);
+            updateClientChecks();
+        } else {
+            runGeminiProductPrice(false);
+        }
+
+        statusEl.className = 'gemini-status-line success';
+        statusEl.textContent = `Imported "${data.suggested_name}" (${data.powered_by}).`;
+    } catch (err) {
+        statusEl.className = 'gemini-status-line error';
+        statusEl.textContent = err.message;
+    } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+    }
+}
+
+function applyBlueprintToAddForm(bp, dataUrl) {
+    if (!bp) return;
+    if (bp.suggested_name && !document.getElementById('pName').value) {
+        document.getElementById('pName').value = bp.suggested_name;
+    } else if (bp.suggested_name) {
+        document.getElementById('pName').value = bp.suggested_name;
+    }
+    if (bp.metal_type) document.getElementById('pMetal').value = bp.metal_type;
+    if (bp.purity) document.getElementById('pPurity').value = bp.purity;
+    if (bp.estimated_gross_weight) document.getElementById('pGross').value = bp.estimated_gross_weight;
+    if (bp.estimated_stone_weight !== undefined) document.getElementById('pStone').value = bp.estimated_stone_weight;
+    if (bp.description) document.getElementById('pDesc').value = bp.description;
+
+    // Match category select by metal_type or Diamond/Gemstone
+    const catSelect = document.querySelector('select[name="category_id"]');
+    if (catSelect) {
+        for (const opt of catSelect.options) {
+            if (opt.text.toLowerCase().includes((bp.metal_type || '').toLowerCase())) {
+                catSelect.value = opt.value;
+                break;
+            }
+        }
+    }
+
+    if (addViewer) {
+        if (bp.design_type) {
+            addViewer.buildFromBlueprint(bp);
+        } else if (dataUrl) {
+            addViewer.buildPhotoRelief3D(dataUrl);
+        }
+    }
+    updateClientChecks();
+    runGeminiProductPrice(false);
+}
+
+async function handleAddProductPhoto(file) {
+    if (!file) return;
+    const statusEl = document.getElementById('addPhoto3dStatus');
+    document.getElementById('addPhotoLabel').textContent = file.name;
+
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+        const dataUrl = e.target.result;
+        document.getElementById('addPhotoThumb').innerHTML = `<img src="${dataUrl}" class="upload-thumb" style="width:48px;height:48px;border:none;">`;
+        statusEl.className = 'gemini-status-line';
+        statusEl.textContent = '✨ Generating 3D model from photo...';
+
+        try {
+            const fd = new FormData();
+            fd.append('photo', file);
+            const resp = await fetch('/api/gemini/photo-to-3d', { method: 'POST', body: fd });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || 'Failed to process photo.');
+
+            if (data.powered_by === 'gemini' && data.blueprint) {
+                document.getElementById('addPreviewBadge').textContent = 'Gemini Vision 3D';
+                applyBlueprintToAddForm(data.blueprint, dataUrl);
+                statusEl.className = 'gemini-status-line success';
+                statusEl.textContent = data.blueprint.ai_notes || '3D model generated & specs auto-filled!';
+            } else {
+                const res = await addViewer.buildPhotoRelief3D(dataUrl, { depth: 0.42 });
+                document.getElementById('addPreviewBadge').textContent = '3D Photo Relief';
+                if (!document.getElementById('pMetal').value) {
+                    document.getElementById('pMetal').value = res.metal_alloy.includes('Silver') ? 'Silver' : 'Gold';
+                }
+                if (!document.getElementById('pPurity').value) {
+                    document.getElementById('pPurity').value = res.metal_alloy.includes('Silver') ? '925' : '22K';
+                }
+                statusEl.className = 'gemini-status-line success';
+                statusEl.textContent = data.message || 'Generated 3D relief model from photo!';
+            }
+        } catch (err) {
+            statusEl.className = 'gemini-status-line error';
+            statusEl.textContent = err.message;
+        }
+    };
+    reader.readAsDataURL(file);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     addViewer = new Jewel3DViewer(document.getElementById('addPreviewCanvas'), { autoRotate: true });
+    const rawDraft = sessionStorage.getItem('luxe_photo_3d_draft');
+    if (rawDraft) {
+        sessionStorage.removeItem('luxe_photo_3d_draft');
+        try {
+            const draft = JSON.parse(rawDraft);
+            if (draft.imageDataUrl) {
+                document.getElementById('addPhotoThumb').innerHTML = `<img src="${draft.imageDataUrl}" class="upload-thumb" style="width:48px;height:48px;border:none;">`;
+            }
+            if (draft.blueprint) {
+                document.getElementById('addPreviewBadge').textContent = 'From 3D Studio';
+                applyBlueprintToAddForm(draft.blueprint, draft.imageDataUrl);
+                return;
+            }
+        } catch (_) {}
+    }
     syncAddPreview();
     updateClientChecks();
 });

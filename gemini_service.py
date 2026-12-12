@@ -1,10 +1,14 @@
 """Gemini AI integration for real-time metal rates and weight-based jewellery pricing."""
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import ipaddress
 import json
 import os
 import re
+import socket
 from typing import Any
+from urllib.parse import urljoin, urlparse
+import urllib.request
 
 from google import genai
 from google.genai import types
@@ -69,6 +73,22 @@ def ensure_pricing_tables(cursor) -> None:
             """,
             DEFAULT_METAL_RATES,
         )
+
+    # Safely add image_url and source_url columns to jewellery_items if missing
+    cursor.execute(
+        """
+        SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jewellery_items'
+        """
+    )
+    cols = {
+        (c["COLUMN_NAME"] if isinstance(c, dict) else c[0]).lower()
+        for c in cursor.fetchall()
+    }
+    if "image_url" not in cols:
+        cursor.execute("ALTER TABLE jewellery_items ADD COLUMN image_url VARCHAR(500) NULL")
+    if "source_url" not in cols:
+        cursor.execute("ALTER TABLE jewellery_items ADD COLUMN source_url VARCHAR(500) NULL")
 
 
 def get_setting(cursor, key: str, default: str = "") -> str:
@@ -466,3 +486,325 @@ def calculate_price_with_gemini(
     except Exception as exc:
         baseline["gemini_warning"] = str(exc)
         return baseline
+
+
+def _clamp_float(val: Any, low: float, high: float, default: float) -> float:
+    try:
+        num = float(val)
+        return max(low, min(high, num))
+    except (TypeError, ValueError):
+        return default
+
+
+def _clamp_int(val: Any, low: int, high: int, default: int) -> int:
+    try:
+        num = int(round(float(val)))
+        return max(low, min(high, num))
+    except (TypeError, ValueError):
+        return default
+
+
+def analyze_jewellery_photo_for_3d(
+    image_bytes: bytes,
+    mime_type: str,
+    api_key: str = "",
+    model_name: str = "gemini-2.5-flash",
+) -> dict[str, Any]:
+    """Use Gemini Vision to extract a parametric 3D CAD blueprint and specs from a jewellery photo."""
+    if not api_key:
+        return {
+            "powered_by": "photo_relief",
+            "gemini_configured": False,
+            "message": "Gemini API key not set. Generated 3D relief model directly from your photo in browser; add a Gemini API key in Settings for AI CAD reconstruction.",
+        }
+
+    prompt = (
+        "Analyze this jewellery photograph and produce a 3D CAD parametric blueprint JSON so our Three.js studio "
+        "can reconstruct a 3D model matching its silhouette, metal, gemstones, and proportions.\n"
+        "Return ONLY a single valid JSON object (no extra text) with these exact keys:\n"
+        "{\n"
+        '  "design_type": "ring | necklace | bracelet | anklet | earring | pendant",\n'
+        '  "metal_alloy": "Gold22K | Gold18K | RoseGold | Platinum | Silver",\n'
+        '  "metal_type": "Gold | Silver | Platinum | Diamond | Gemstone",\n'
+        '  "purity": "22K | 18K | 14K | 925 | 950 | VVS1",\n'
+        '  "gem_type": "Diamond | Ruby | Emerald | Sapphire | None",\n'
+        '  "gem_shape": "round | oval | emerald_cut | pear | cushion",\n'
+        '  "band_thickness": 0.14,\n'
+        '  "center_gem_scale": 0.95,\n'
+        '  "prong_count": 6,\n'
+        '  "halo_ring": true,\n'
+        '  "side_stones_count": 8,\n'
+        '  "pendant_drops": 3,\n'
+        '  "engraved_ridge": true,\n'
+        '  "suggested_name": "short luxury product title",\n'
+        '  "estimated_gross_weight": 6.5,\n'
+        '  "estimated_stone_weight": 0.35,\n'
+        '  "description": "2-sentence craftsmanship description matching the photo",\n'
+        '  "ai_notes": "short summary of detected visual geometry"\n'
+        "}\n"
+        "Guidelines: band_thickness 0.06..0.28; center_gem_scale 0.0 (if plain metal with no center stone) to 1.5; "
+        "prong_count 0, 4, 6, or 8; side_stones_count 0..16; pendant_drops 0..12."
+    )
+
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
+        model=model_name,
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(temperature=0.15),
+    )
+    raw = _extract_json_object(response.text)
+
+    allowed_designs = {"ring", "necklace", "bracelet", "anklet", "earring", "pendant"}
+    design_type = str(raw.get("design_type") or "ring").strip().lower()
+    if design_type not in allowed_designs:
+        design_type = "ring"
+
+    allowed_alloys = {"Gold22K", "Gold18K", "RoseGold", "Platinum", "Silver"}
+    metal_alloy = str(raw.get("metal_alloy") or "Gold22K").strip()
+    if metal_alloy not in allowed_alloys:
+        metal_alloy = "Gold22K"
+
+    allowed_metals = {"Gold", "Silver", "Platinum", "Diamond", "Gemstone"}
+    metal_type = str(raw.get("metal_type") or "Gold").strip()
+    if metal_type not in allowed_metals:
+        metal_type = "Gold"
+
+    allowed_gems = {"Diamond", "Ruby", "Emerald", "Sapphire", "None"}
+    gem_type = str(raw.get("gem_type") or "Diamond").strip()
+    if gem_type not in allowed_gems:
+        gem_type = "Diamond"
+
+    allowed_shapes = {"round", "oval", "emerald_cut", "pear", "cushion"}
+    gem_shape = str(raw.get("gem_shape") or "round").strip().lower()
+    if gem_shape not in allowed_shapes:
+        gem_shape = "round"
+
+    gross_est = round(_clamp_float(raw.get("estimated_gross_weight"), 0.5, 500.0, 6.5), 3)
+    stone_est = round(_clamp_float(raw.get("estimated_stone_weight"), 0.0, gross_est, 0.25), 3)
+    if metal_type in ("Gold", "Silver", "Platinum") and stone_est >= gross_est:
+        stone_est = round(gross_est * 0.1, 3)
+
+    blueprint = {
+        "design_type": design_type,
+        "metal_alloy": metal_alloy,
+        "metal_type": metal_type,
+        "purity": str(raw.get("purity") or "22K").strip()[:20],
+        "gem_type": gem_type,
+        "gem_shape": gem_shape,
+        "band_thickness": round(_clamp_float(raw.get("band_thickness"), 0.06, 0.28, 0.135), 3),
+        "center_gem_scale": round(_clamp_float(raw.get("center_gem_scale"), 0.0, 1.5, 0.9), 2),
+        "prong_count": _clamp_int(raw.get("prong_count"), 0, 8, 6),
+        "halo_ring": bool(raw.get("halo_ring", False)),
+        "side_stones_count": _clamp_int(raw.get("side_stones_count"), 0, 16, 8),
+        "pendant_drops": _clamp_int(raw.get("pendant_drops"), 0, 12, 3),
+        "engraved_ridge": bool(raw.get("engraved_ridge", False)),
+        "suggested_name": str(raw.get("suggested_name") or f"Custom {metal_type} {design_type.title()}").strip()[:100],
+        "estimated_gross_weight": gross_est,
+        "estimated_stone_weight": stone_est,
+        "description": str(raw.get("description") or "").strip(),
+        "ai_notes": str(raw.get("ai_notes") or "3D parametric CAD blueprint generated by Gemini Vision.").strip(),
+    }
+
+    return {
+        "powered_by": "gemini",
+        "gemini_configured": True,
+        "blueprint": blueprint,
+    }
+
+
+def _is_safe_public_url(raw_url: str) -> str:
+    """Validate HTTP(S) URL and block private/loopback addresses."""
+    parsed = urlparse((raw_url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Please enter a valid http:// or https:// product URL.")
+    hostname = parsed.hostname or ""
+    if hostname.lower() in ("localhost", "127.0.0.1", "::1"):
+        raise ValueError("Localhost URLs cannot be imported.")
+    try:
+        ip_str = socket.gethostbyname(hostname)
+        ip_obj = ipaddress.ip_address(ip_str)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
+            raise ValueError("Private or internal network URLs are not permitted.")
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve hostname '{hostname}'.") from exc
+    return parsed.geturl()
+
+
+def _extract_meta(html_text: str, prop_names: list[str]) -> str:
+    for prop in prop_names:
+        m = re.search(
+            rf'<meta[^>]+(?:property|name)=["\']{re.escape(prop)}["\'][^>]+content=["\']([^"\']+)["\']',
+            html_text,
+            re.IGNORECASE,
+        )
+        if not m:
+            m = re.search(
+                rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']{re.escape(prop)}["\']',
+                html_text,
+                re.IGNORECASE,
+            )
+        if m:
+            return m.group(1).strip()
+    return ""
+
+
+def import_product_from_url(
+    url: str,
+    api_key: str = "",
+    model_name: str = "gemini-2.5-flash",
+) -> dict[str, Any]:
+    """Fetch a real jewellery product link and extract name, image, specs, and 3D cues."""
+    clean_url = _is_safe_public_url(url)
+    req = urllib.request.Request(
+        clean_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        content_type = (resp.headers.get("Content-Type") or "").lower()
+        raw_bytes = resp.read(1_500_000)
+
+    # Direct image URL pasted by user
+    if content_type.startswith("image/"):
+        return {
+            "source_url": clean_url,
+            "image_url": clean_url,
+            "suggested_name": os.path.splitext(os.path.basename(urlparse(clean_url).path))[0].replace("-", " ").replace("_", " ").title() or "Luxury Jewellery Piece",
+            "metal_type": "Gold",
+            "purity": "22K",
+            "estimated_gross_weight": 6.5,
+            "estimated_stone_weight": 0.0,
+            "selling_price": None,
+            "description": "Imported directly from jewellery reference image URL.",
+            "powered_by": "direct_image",
+        }
+
+    html_text = raw_bytes.decode("utf-8", errors="replace")
+    title = _extract_meta(html_text, ["og:title", "twitter:title"])
+    if not title:
+        t_match = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL)
+        title = re.sub(r"\s+", " ", t_match.group(1)).strip() if t_match else ""
+
+    image_url = _extract_meta(html_text, ["og:image", "twitter:image", "og:image:secure_url"])
+    if image_url:
+        image_url = urljoin(clean_url, image_url)
+
+    description = _extract_meta(html_text, ["og:description", "description", "twitter:description"])
+    price_raw = _extract_meta(html_text, ["product:price:amount", "og:price:amount"])
+
+    # Parse JSON-LD Product blocks if present
+    ld_snippets = []
+    for m in re.finditer(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html_text, re.IGNORECASE | re.DOTALL):
+        ld_snippets.append(m.group(1).strip()[:2000])
+        try:
+            ld = json.loads(m.group(1).strip())
+            items = ld if isinstance(ld, list) else [ld]
+            for obj in items:
+                if isinstance(obj, dict) and str(obj.get("@type", "")).lower() == "product":
+                    title = title or str(obj.get("name") or "")
+                    description = description or str(obj.get("description") or "")
+                    img = obj.get("image")
+                    if isinstance(img, list) and img:
+                        img = img[0]
+                    if isinstance(img, str) and not image_url:
+                        image_url = urljoin(clean_url, img)
+                    offers = obj.get("offers")
+                    if isinstance(offers, list) and offers:
+                        offers = offers[0]
+                    if isinstance(offers, dict) and not price_raw:
+                        price_raw = str(offers.get("price") or "")
+        except Exception:
+            pass
+
+    # Heuristic fallback
+    combined = f"{title} {description}".lower()
+    metal_type = "Gold"
+    if "platinum" in combined:
+        metal_type = "Platinum"
+    elif "silver" in combined or "925" in combined:
+        metal_type = "Silver"
+    elif "diamond" in combined and "gold" not in combined:
+        metal_type = "Diamond"
+
+    purity = "22K" if metal_type == "Gold" else ("925" if metal_type == "Silver" else ("950" if metal_type == "Platinum" else "VVS1"))
+    for k in ("24K", "22K", "18K", "14K", "925", "950"):
+        if k.lower() in combined:
+            purity = k
+            break
+
+    weight_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:g|gm|gms|gram|grams)\b", combined)
+    est_weight = float(weight_match.group(1)) if weight_match else 6.5
+    est_price = None
+    try:
+        if price_raw:
+            est_price = float(re.sub(r"[^\d.]", "", str(price_raw)))
+    except ValueError:
+        est_price = None
+
+    fallback = {
+        "source_url": clean_url,
+        "image_url": image_url,
+        "suggested_name": (title or "Luxury Jewellery Piece")[:100],
+        "metal_type": metal_type,
+        "purity": purity,
+        "estimated_gross_weight": est_weight,
+        "estimated_stone_weight": 0.0,
+        "selling_price": est_price,
+        "description": (description or f"Imported from {urlparse(clean_url).netloc}")[:500],
+        "powered_by": "url_metadata",
+    }
+
+    if not api_key:
+        return fallback
+
+    try:
+        stripped_text = re.sub(r"<[^>]+>", " ", html_text)
+        stripped_text = re.sub(r"\s+", " ", stripped_text)[:3500]
+        prompt = (
+            "Extract jewellery product details from this webpage metadata and return ONLY a JSON object:\n"
+            f"URL: {clean_url}\n"
+            f"Title: {title}\n"
+            f"Image: {image_url}\n"
+            f"Description: {description}\n"
+            f"JSON-LD: {' | '.join(ld_snippets)[:1500]}\n"
+            f"Page Text: {stripped_text[:2000]}\n\n"
+            "Return JSON keys:\n"
+            '{"suggested_name": "", "metal_type": "Gold|Silver|Platinum|Diamond|Gemstone", '
+            '"purity": "22K|18K|14K|925|950|VVS1", "estimated_gross_weight": 6.5, '
+            '"estimated_stone_weight": 0.0, "selling_price": null, '
+            '"design_type": "ring|necklace|pendant|bracelet|anklet|earring", '
+            '"metal_alloy": "Gold22K|Gold18K|RoseGold|Platinum|Silver", '
+            '"gem_type": "Diamond|Ruby|Emerald|Sapphire|None", "description": ""}'
+        )
+        client = genai.Client(api_key=api_key)
+        resp = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=types.GenerateContentConfig(temperature=0.1),
+        )
+        ai_data = _extract_json_object(resp.text)
+        fallback["suggested_name"] = str(ai_data.get("suggested_name") or fallback["suggested_name"])[:100]
+        if ai_data.get("metal_type") in ("Gold", "Silver", "Platinum", "Diamond", "Gemstone"):
+            fallback["metal_type"] = ai_data["metal_type"]
+        fallback["purity"] = str(ai_data.get("purity") or fallback["purity"])[:20]
+        fallback["estimated_gross_weight"] = round(_clamp_float(ai_data.get("estimated_gross_weight"), 0.2, 500.0, est_weight), 3)
+        fallback["estimated_stone_weight"] = round(_clamp_float(ai_data.get("estimated_stone_weight"), 0.0, fallback["estimated_gross_weight"], 0.0), 3)
+        if ai_data.get("selling_price"):
+            p_val = _clamp_float(ai_data.get("selling_price"), 1.0, 99_999_999.0, 0.0)
+            if p_val > 0:
+                fallback["selling_price"] = p_val
+        fallback["design_type"] = str(ai_data.get("design_type") or "ring")
+        fallback["metal_alloy"] = str(ai_data.get("metal_alloy") or "Gold22K")
+        fallback["gem_type"] = str(ai_data.get("gem_type") or "Diamond")
+        fallback["description"] = str(ai_data.get("description") or fallback["description"])[:500]
+        fallback["powered_by"] = "gemini"
+    except Exception:
+        pass
+
+    return fallback
+

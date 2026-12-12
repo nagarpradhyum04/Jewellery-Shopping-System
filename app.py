@@ -3,6 +3,8 @@ from decimal import Decimal, InvalidOperation
 import csv
 import io
 import json
+import os
+import uuid
 from functools import wraps
 
 from flask import (
@@ -22,11 +24,13 @@ import mysql.connector
 from config import Config
 from gemini_service import (
     PURITY_OPTIONS,
+    analyze_jewellery_photo_for_3d,
     calculate_price_with_gemini,
     ensure_pricing_tables,
     get_gemini_api_key,
     get_metal_rates,
     get_setting,
+    import_product_from_url,
     refresh_metal_rates_with_gemini,
     set_setting,
     upsert_metal_rate,
@@ -102,6 +106,18 @@ def inject_globals():
     }
 
 
+def _default_item_image(row: dict) -> str:
+    """Return a studio jewellery photo fallback matching the item's design/metal."""
+    text = f"{row.get('item_name', '')} {row.get('metal_type', '')}".lower()
+    if "ring" in text or "diamond" in text:
+        return "/static/images/jewels/diamond_ring.jpg"
+    if "bracelet" in text or "bangle" in text or "platinum" in text:
+        return "/static/images/jewels/platinum_bracelet.jpg"
+    if "anklet" in text or "silver" in text:
+        return "/static/images/jewels/silver_anklet.jpg"
+    return "/static/images/jewels/gold_necklace.jpg"
+
+
 def serialize_item(row: dict) -> dict:
     """Convert Decimal/datetime fields in a jewellery item row for JSON APIs."""
     return {
@@ -118,7 +134,34 @@ def serialize_item(row: dict) -> dict:
         "selling_price": float(row.get("selling_price") or 0),
         "stock_quantity": int(row.get("stock_quantity") or 0),
         "description": row.get("description") or "",
+        "image_url": row.get("image_url") or _default_item_image(row),
+        "source_url": row.get("source_url") or "",
     }
+
+
+def _save_uploaded_product_image(file_storage) -> str:
+    """Save an uploaded product photo under static/uploads/products and return its URL path."""
+    if not file_storage or not file_storage.filename:
+        return ""
+    mime = (file_storage.mimetype or "").lower()
+    ext_map = {
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+    }
+    if mime not in ext_map:
+        raise ValueError("Uploaded product photo must be PNG, JPG, WEBP, or GIF.")
+    data = file_storage.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise ValueError("Uploaded product photo must be 10 MB or smaller.")
+    upload_dir = os.path.join(app.root_path, "static", "uploads", "products")
+    os.makedirs(upload_dir, exist_ok=True)
+    filename = f"{uuid.uuid4().hex}{ext_map[mime]}"
+    with open(os.path.join(upload_dir, filename), "wb") as f:
+        f.write(data)
+    return url_for("static", filename=f"uploads/products/{filename}")
 
 
 def _parse_decimal(raw: str | None, field_label: str, default: str | None = None) -> Decimal:
@@ -143,6 +186,9 @@ def validate_product_form(form, cursor, exclude_item_id: int | None = None) -> t
     purity = (form.get("purity") or "").strip()
     description = (form.get("description") or "").strip()
 
+    image_url = (form.get("image_url") or "").strip()[:500]
+    source_url = (form.get("source_url") or "").strip()[:500]
+
     preserved = {
         "item_code": item_code,
         "item_name": item_name,
@@ -155,6 +201,8 @@ def validate_product_form(form, cursor, exclude_item_id: int | None = None) -> t
         "selling_price": (form.get("selling_price") or "").strip(),
         "stock_quantity": (form.get("stock_quantity") or "0").strip(),
         "description": description,
+        "image_url": image_url,
+        "source_url": source_url,
     }
 
     if not item_code:
@@ -229,6 +277,8 @@ def validate_product_form(form, cursor, exclude_item_id: int | None = None) -> t
         selling_price,
         stock_quantity,
         description,
+        image_url or None,
+        source_url or None,
     )
     return values, preserved
 
@@ -419,6 +469,7 @@ def studio_3d():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
     try:
+        ensure_pricing_ready(connection, cursor)
         cursor.execute(
             """
             SELECT j.*, c.category_name
@@ -429,7 +480,13 @@ def studio_3d():
         )
         items = [serialize_item(r) for r in cursor.fetchall()]
         selected_id = request.args.get("item_id", type=int)
-        return render_template("studio_3d.html", items=items, selected_id=selected_id)
+        gemini_configured = bool(get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", "")))
+        return render_template(
+            "studio_3d.html",
+            items=items,
+            selected_id=selected_id,
+            gemini_configured=gemini_configured,
+        )
     finally:
         cursor.close()
         connection.close()
@@ -644,6 +701,128 @@ def api_gemini_calculate_price():
         connection.close()
 
 
+@app.route("/api/gemini/photo-to-3d", methods=["POST"])
+@login_required
+def api_gemini_photo_to_3d():
+    file = request.files.get("photo")
+    if not file or not file.filename:
+        return jsonify({"error": "Please upload a jewellery image file (PNG, JPG, or WEBP)."}), 400
+
+    mime_type = (file.mimetype or "").lower()
+    allowed_mimes = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"}
+    if mime_type == "image/jpg":
+        mime_type = "image/jpeg"
+    if mime_type not in allowed_mimes:
+        return jsonify({"error": "Unsupported image format. Please upload PNG, JPG, or WEBP."}), 400
+
+    image_bytes = file.read()
+    if not image_bytes:
+        return jsonify({"error": "Uploaded image file is empty."}), 400
+    if len(image_bytes) > 10 * 1024 * 1024:
+        return jsonify({"error": "Image must be 10 MB or smaller."}), 400
+
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        ensure_pricing_ready(connection, cursor)
+        api_key = get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", ""))
+        result = analyze_jewellery_photo_for_3d(
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            api_key=api_key,
+            model_name=app.config.get("GEMINI_MODEL", "gemini-2.5-flash"),
+        )
+        return jsonify(result)
+    except Exception as exc:
+        return jsonify(
+            {
+                "powered_by": "photo_relief",
+                "gemini_configured": bool(api_key) if "api_key" in locals() else False,
+                "warning": f"Gemini Vision analysis failed ({exc}). Falling back to in-browser 3D photo reconstruction.",
+            }
+        )
+    finally:
+        cursor.close()
+        connection.close()
+
+
+@app.route("/api/import-product-link", methods=["POST"])
+@login_required
+def api_import_product_link():
+    payload = request.get_json(silent=True) or {}
+    url = str(payload.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "Please enter a jewellery product URL."}), 400
+
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        ensure_pricing_ready(connection, cursor)
+        api_key = get_gemini_api_key(cursor, app.config.get("GEMINI_API_KEY", ""))
+        result = import_product_from_url(
+            url=url,
+            api_key=api_key,
+            model_name=app.config.get("GEMINI_MODEL", "gemini-2.5-flash"),
+        )
+        return jsonify(result)
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Could not import product link: {exc}"}), 500
+    finally:
+        cursor.close()
+        connection.close()
+
+
+# ---------------------------------------------------------------------------
+# Product Detail Page
+# ---------------------------------------------------------------------------
+@app.route("/item/<int:item_id>")
+@login_required
+def product_detail_page(item_id):
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        ensure_pricing_ready(connection, cursor)
+        cursor.execute(
+            """
+            SELECT j.*, c.category_name
+            FROM jewellery_items j
+            JOIN categories c ON j.category_id = c.category_id
+            WHERE j.item_id = %s
+            """,
+            (item_id,),
+        )
+        row = cursor.fetchone()
+        if not row:
+            flash("Jewellery piece not found.", "error")
+            return redirect(url_for("inventory"))
+
+        item = serialize_item(row)
+        cursor.execute(
+            """
+            SELECT j.*, c.category_name
+            FROM jewellery_items j
+            JOIN categories c ON j.category_id = c.category_id
+            WHERE j.item_id != %s
+            ORDER BY (j.metal_type = %s) DESC, j.item_id DESC
+            LIMIT 4
+            """,
+            (item_id, item["metal_type"]),
+        )
+        related_items = [serialize_item(r) for r in cursor.fetchall()]
+        metal_rates = get_metal_rates(cursor)
+        return render_template(
+            "product_detail.html",
+            item=item,
+            related_items=related_items,
+            metal_rates=metal_rates,
+        )
+    finally:
+        cursor.close()
+        connection.close()
+
+
 # ---------------------------------------------------------------------------
 # Inventory & Products
 # ---------------------------------------------------------------------------
@@ -657,6 +836,7 @@ def inventory():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
     try:
+        ensure_pricing_ready(connection, cursor)
         query = """
             SELECT j.*, c.category_name
             FROM jewellery_items j
@@ -707,14 +887,18 @@ def add_product():
         if request.method == "POST":
             try:
                 values, preserved = validate_product_form(request.form, cursor)
+                uploaded_path = _save_uploaded_product_image(request.files.get("product_image"))
+                if uploaded_path:
+                    values = values[:-2] + (uploaded_path, values[-1])
                 query = """
                     INSERT INTO jewellery_items (
                         item_code, item_name, category_id,
                         metal_type, purity, gross_weight,
                         stone_weight, making_charges,
-                        selling_price, stock_quantity, description
+                        selling_price, stock_quantity, description,
+                        image_url, source_url
                     )
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """
                 cursor.execute(query, values)
                 connection.commit()
@@ -734,6 +918,8 @@ def add_product():
                     "selling_price": (request.form.get("selling_price") or "").strip(),
                     "stock_quantity": (request.form.get("stock_quantity") or "1").strip(),
                     "description": (request.form.get("description") or "").strip(),
+                    "image_url": (request.form.get("image_url") or "").strip(),
+                    "source_url": (request.form.get("source_url") or "").strip(),
                 }
                 msg = getattr(err, "msg", str(err))
                 flash(f"Could not add product: {msg}", "error")
@@ -773,12 +959,16 @@ def edit_product(item_id):
         if request.method == "POST":
             try:
                 values, _ = validate_product_form(request.form, cursor, exclude_item_id=item_id)
+                uploaded_path = _save_uploaded_product_image(request.files.get("product_image"))
+                if uploaded_path:
+                    values = values[:-2] + (uploaded_path, values[-1])
                 query = """
                     UPDATE jewellery_items
                     SET item_code=%s, item_name=%s, category_id=%s,
                         metal_type=%s, purity=%s, gross_weight=%s,
                         stone_weight=%s, making_charges=%s,
-                        selling_price=%s, stock_quantity=%s, description=%s
+                        selling_price=%s, stock_quantity=%s, description=%s,
+                        image_url=%s, source_url=%s
                     WHERE item_id=%s
                 """
                 cursor.execute(query, values + (item_id,))
@@ -800,6 +990,8 @@ def edit_product(item_id):
                     "selling_price": request.form.get("selling_price") or item["selling_price"],
                     "stock_quantity": request.form.get("stock_quantity") or item["stock_quantity"],
                     "description": (request.form.get("description") or "").strip(),
+                    "image_url": (request.form.get("image_url") or "").strip(),
+                    "source_url": (request.form.get("source_url") or "").strip(),
                 }
                 msg = getattr(err, "msg", str(err))
                 flash(f"Update failed: {msg}", "error")

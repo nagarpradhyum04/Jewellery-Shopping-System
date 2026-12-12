@@ -1,9 +1,10 @@
 {% extends "base.html" %}
 {% block title %}3D Design Studio | LUXE JEWELS{% endblock %}
 {% block page_title %}3D Jewellery Design Studio{% endblock %}
-{% block page_subtitle %}Rotate 360°, zoom, explode components &amp; inspect CAD geometry for every piece{% endblock %}
+{% block page_subtitle %}Upload a jewellery photo to generate a 3D model, or inspect &amp; customize CAD geometry{% endblock %}
 
 {% block header_actions %}
+<button type="button" class="btn btn-outline" onclick="exportStudioOBJ()">⬇️ Export .OBJ</button>
 <a href="{{ url_for('inventory') }}" class="btn btn-outline">← Inventory</a>
 {% endblock %}
 
@@ -12,13 +13,15 @@
     <section class="panel panel-hero reveal" style="margin-top:0;">
         <div class="jewel-stage-wrap">
             <div class="stage-hud-top">
-                <span class="stage-chip" id="s3dBadge">💎 Select a piece</span>
+                <span class="stage-chip" id="s3dBadge">💎 Select a piece or upload photo</span>
                 <span class="stage-chip">🖱️ Drag 360° • Scroll Zoom • Right-Drag Pan</span>
             </div>
-            <canvas id="studioCanvas" class="jewel-canvas" style="height:470px;"></canvas>
+            <canvas id="studioCanvas" class="jewel-canvas" style="height:490px;"></canvas>
             <div class="stage-controls-bar">
                 <div class="stage-btn-group">
                     <button type="button" class="stage-btn active" id="s3dSpinBtn" onclick="toggleStudioSpin()">⟳ Auto Rotate</button>
+                    <button type="button" class="stage-btn active" id="s3dGlassBtn" onclick="toggleStudioGlass()">🧊 Glass Case</button>
+                    <button type="button" class="stage-btn" id="s3dPhotoBtn" onclick="toggleStudioItemPhoto3D()">📷 Photo 3D</button>
                     <button type="button" class="stage-btn" id="s3dWireBtn" onclick="toggleStudioWire()">🕸 CAD Wireframe</button>
                 </div>
                 <div class="stage-btn-group">
@@ -28,6 +31,49 @@
                     <button type="button" class="stage-btn" onclick="studioViewer.setCameraPreset('side')">Profile</button>
                 </div>
             </div>
+        </div>
+
+        <!-- Photo-to-3D Generator Panel -->
+        <div class="gemini-bar" style="margin-top:18px;margin-bottom:0;flex-direction:column;align-items:stretch;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div>
+                    <strong style="color:var(--gold-light);">📷 Photo-to-3D Jewellery Generator</strong>
+                    <div style="font-size:12px;color:var(--text-muted);">
+                        Upload any ring, necklace, pendant, earring or bracelet photo to generate a 360° 3D model.
+                    </div>
+                </div>
+                <span class="badge {% if gemini_configured %}badge-success{% else %}badge-info{% endif %}">
+                    {% if gemini_configured %}Gemini Vision Active{% else %}Relief + Browser Vision Ready{% endif %}
+                </span>
+            </div>
+
+            <div class="upload-dropzone" id="studioDropzone" onclick="document.getElementById('studioPhotoInput').click()">
+                <div class="upload-thumb" id="studioThumbWrap">📷</div>
+                <div style="flex:1;">
+                    <div style="font-weight:600;color:var(--text-primary);" id="studioFileLabel">Click or drag &amp; drop a jewellery photo here</div>
+                    <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Supports PNG, JPG, WEBP (up to 10 MB)</div>
+                </div>
+                <input type="file" id="studioPhotoInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none;" onchange="handleStudioPhotoSelected(this.files[0])">
+            </div>
+
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
+                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                    <select id="photo3dMode" style="width:auto;min-width:210px;" onchange="onPhoto3DModeChange()">
+                        <option value="relief">🗿 Real Photo 3D Structure (Glass Showcase)</option>
+                        <option value="auto">✨ AI CAD Blueprint + Auto Structure</option>
+                    </select>
+                    <label id="reliefDepthWrap" style="display:none;font-size:12px;color:var(--text-muted);align-items:center;gap:6px;">
+                        Relief Depth
+                        <input type="range" id="reliefDepthRange" min="0.15" max="0.8" step="0.05" value="0.42" style="width:90px;" oninput="rebuildReliefDepth()">
+                    </label>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-gold btn-sm" id="genPhoto3dBtn" onclick="generate3DFromPhoto()">⚡ Generate 3D Model</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="sendToInventoryBtn" style="display:none;" onclick="sendGenerated3DToAddProduct()">➕ Add to Inventory</button>
+                </div>
+            </div>
+
+            <div id="photo3dStatus" class="gemini-status-line" style="margin-top:2px;"></div>
         </div>
     </section>
 
@@ -68,6 +114,7 @@
                 <select id="s3dDesign" onchange="applyStudioCustom()">
                     <option value="ring">Solitaire Ring</option>
                     <option value="necklace">Royal Necklace</option>
+                    <option value="pendant">Medallion Pendant</option>
                     <option value="bracelet">Studded Bangle</option>
                     <option value="anklet">Charm Anklet</option>
                     <option value="earring">Drop Earrings</option>
@@ -90,6 +137,7 @@
                     <option value="Ruby">Royal Ruby</option>
                     <option value="Emerald">Colombian Emerald</option>
                     <option value="Sapphire">Ceylon Sapphire</option>
+                    <option value="None">Plain Metal (No Stone)</option>
                 </select>
             </div>
             <div class="form-group">
@@ -113,10 +161,17 @@ const STUDIO_ITEMS = {{ items | tojson }};
 let studioViewer = null;
 let studioSpin = true;
 let studioWire = false;
+let studioGlass = true;
+let studioPhotoMode = false;
+let currentStudioItem = null;
+let uploadedPhotoFile = null;
+let uploadedPhotoDataUrl = null;
+let lastGeneratedBlueprint = null;
 
 function loadStudioItem(itemId) {
     const item = STUDIO_ITEMS.find((i) => String(i.item_id) === String(itemId));
     if (!item || !studioViewer) return;
+    currentStudioItem = item;
 
     document.getElementById('s3dTitle').textContent = item.item_name;
     document.getElementById('s3dCode').textContent = item.item_code;
@@ -130,10 +185,18 @@ function loadStudioItem(itemId) {
     document.getElementById('s3dPrice').textContent = `₹ ${Number(item.selling_price).toLocaleString('en-IN')}`;
     document.getElementById('s3dDesc').textContent = item.description || 'Precision-crafted luxury design.';
 
-    const detected = studioViewer.loadItem(item);
+    const detected = studioViewer.loadItem(item, { preferPhoto3D: studioPhotoMode });
     document.getElementById('s3dDesign').value = detected.design;
     document.getElementById('s3dMetalAlloy').value = detected.metal;
     document.getElementById('s3dGem').value = detected.gem;
+}
+
+function toggleStudioItemPhoto3D() {
+    if (!studioViewer || !currentStudioItem) return;
+    studioPhotoMode = !studioPhotoMode;
+    studioViewer.loadItem(currentStudioItem, { preferPhoto3D: studioPhotoMode });
+    const btn = document.getElementById('s3dPhotoBtn');
+    if (btn) btn.classList.toggle('active', studioPhotoMode);
 }
 
 function toggleStudioSpin() {
@@ -146,6 +209,13 @@ function toggleStudioWire() {
     studioWire = !studioWire;
     studioViewer.setWireframe(studioWire);
     document.getElementById('s3dWireBtn').classList.toggle('active', studioWire);
+}
+
+function toggleStudioGlass() {
+    studioGlass = !studioGlass;
+    studioViewer.setGlassEffect(studioGlass);
+    const btn = document.getElementById('s3dGlassBtn');
+    if (btn) btn.classList.toggle('active', studioGlass);
 }
 
 function setStudioExplode(val) {
@@ -161,11 +231,180 @@ function applyStudioCustom() {
     );
 }
 
+function onPhoto3DModeChange() {
+    const mode = document.getElementById('photo3dMode').value;
+    document.getElementById('reliefDepthWrap').style.display = mode === 'relief' ? 'inline-flex' : 'none';
+    if (uploadedPhotoDataUrl && mode === 'relief') {
+        rebuildReliefDepth();
+    }
+}
+
+function handleStudioPhotoSelected(file) {
+    if (!file) return;
+    uploadedPhotoFile = file;
+    document.getElementById('studioFileLabel').textContent = file.name;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        uploadedPhotoDataUrl = e.target.result;
+        document.getElementById('studioThumbWrap').innerHTML = `<img src="${uploadedPhotoDataUrl}" class="upload-thumb" style="border:none;">`;
+        generate3DFromPhoto();
+    };
+    reader.readAsDataURL(file);
+}
+
+async function rebuildReliefDepth() {
+    if (!uploadedPhotoDataUrl || !studioViewer) return;
+    const depth = parseFloat(document.getElementById('reliefDepthRange').value) || 0.42;
+    await studioViewer.buildPhotoRelief3D(uploadedPhotoDataUrl, { depth });
+    studioViewer.setCameraPreset('front');
+}
+
+async function generate3DFromPhoto() {
+    const statusEl = document.getElementById('photo3dStatus');
+    const btn = document.getElementById('genPhoto3dBtn');
+    const mode = document.getElementById('photo3dMode').value;
+
+    if (!uploadedPhotoFile || !uploadedPhotoDataUrl) {
+        statusEl.className = 'gemini-status-line error';
+        statusEl.textContent = 'Please upload a jewellery photo first.';
+        return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = '⚡ Generating 3D...';
+    statusEl.className = 'gemini-status-line';
+    statusEl.textContent = 'Analyzing uploaded photo and building 3D geometry...';
+
+    try {
+        if (mode === 'relief') {
+            document.getElementById('reliefDepthWrap').style.display = 'inline-flex';
+            const res = await studioViewer.buildPhotoRelief3D(uploadedPhotoDataUrl, {
+                depth: parseFloat(document.getElementById('reliefDepthRange').value) || 0.42
+            });
+            studioViewer.setCameraPreset('front');
+            document.getElementById('s3dTitle').textContent = '3D Relief Sculpt';
+            document.getElementById('s3dCode').textContent = 'PHOTO-3D';
+            document.getElementById('s3dBadge').textContent = `🗿 Photo Relief Mesh • ${res.metal_alloy}`;
+            document.getElementById('s3dMetalAlloy').value = res.metal_alloy;
+            document.getElementById('s3dDesc').textContent = 'Custom 3D sculpted relief mesh generated directly from your uploaded photograph.';
+            statusEl.className = 'gemini-status-line success';
+            statusEl.textContent = 'Generated 3D relief medallion mesh directly from your photo! Drag to inspect in 360° or export .OBJ.';
+            lastGeneratedBlueprint = {
+                suggested_name: 'Custom Relief Pendant',
+                metal_type: res.metal_alloy.includes('Silver') ? 'Silver' : 'Gold',
+                purity: res.metal_alloy.includes('Silver') ? '925' : '22K',
+                estimated_gross_weight: 8.5,
+                estimated_stone_weight: 0,
+                design_type: 'pendant',
+                metal_alloy: res.metal_alloy,
+                gem_type: 'None',
+                description: 'Custom 3D relief pendant sculpted from reference photo.',
+            };
+            document.getElementById('sendToInventoryBtn').style.display = 'inline-flex';
+            return;
+        }
+
+        const formData = new FormData();
+        formData.append('photo', uploadedPhotoFile);
+        const resp = await fetch('/api/gemini/photo-to-3d', {
+            method: 'POST',
+            body: formData
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            throw new Error(data.error || 'Photo-to-3D generation failed.');
+        }
+
+        if (data.powered_by === 'gemini' && data.blueprint) {
+            const bp = data.blueprint;
+            lastGeneratedBlueprint = bp;
+            studioViewer.buildFromBlueprint(bp);
+            studioViewer.setCameraPreset('iso');
+
+            document.getElementById('s3dTitle').textContent = bp.suggested_name;
+            document.getElementById('s3dCode').textContent = 'AI-3D';
+            document.getElementById('s3dBadge').textContent = `✨ ${bp.suggested_name} • ${bp.purity} ${bp.metal_type}`;
+            document.getElementById('s3dMetal').textContent = bp.metal_type;
+            document.getElementById('s3dPurity').textContent = bp.purity;
+            document.getElementById('s3dGross').textContent = `${Number(bp.estimated_gross_weight).toFixed(3)} g`;
+            const net = Math.max(0, Number(bp.estimated_gross_weight) - Number(bp.estimated_stone_weight));
+            document.getElementById('s3dNet').textContent = `${Number(bp.estimated_stone_weight).toFixed(3)} g / ${net.toFixed(3)} g`;
+            document.getElementById('s3dDesc').textContent = bp.description || bp.ai_notes;
+
+            document.getElementById('s3dDesign').value = bp.design_type;
+            document.getElementById('s3dMetalAlloy').value = bp.metal_alloy;
+            document.getElementById('s3dGem').value = bp.gem_type;
+
+            statusEl.className = 'gemini-status-line success';
+            statusEl.innerHTML = `<strong>[Gemini Vision 3D]</strong> ${bp.ai_notes}`;
+            document.getElementById('sendToInventoryBtn').style.display = 'inline-flex';
+        } else {
+            // No Gemini API key or fallback -> build real 3D Photo Relief Mesh + detect colors
+            document.getElementById('photo3dMode').value = 'relief';
+            document.getElementById('reliefDepthWrap').style.display = 'inline-flex';
+            const res = await studioViewer.buildPhotoRelief3D(uploadedPhotoDataUrl, { depth: 0.42 });
+            studioViewer.setCameraPreset('front');
+            document.getElementById('s3dTitle').textContent = 'Photo 3D Relief Model';
+            document.getElementById('s3dCode').textContent = 'PHOTO-3D';
+            document.getElementById('s3dBadge').textContent = `🗿 3D Photo Relief • ${res.metal_alloy}`;
+            document.getElementById('s3dMetalAlloy').value = res.metal_alloy;
+            statusEl.className = 'gemini-status-line success';
+            statusEl.textContent = data.message || data.warning || 'Generated 3D relief model from your photo! Add a Gemini API key in Settings for full AI CAD part reconstruction.';
+            lastGeneratedBlueprint = {
+                suggested_name: 'Custom Photo Jewellery',
+                metal_type: res.metal_alloy.includes('Silver') ? 'Silver' : 'Gold',
+                purity: res.metal_alloy.includes('Silver') ? '925' : '22K',
+                estimated_gross_weight: 8.5,
+                estimated_stone_weight: 0,
+                design_type: 'pendant',
+                metal_alloy: res.metal_alloy,
+                gem_type: 'None',
+                description: 'Custom 3D design generated from uploaded photo.',
+            };
+            document.getElementById('sendToInventoryBtn').style.display = 'inline-flex';
+        }
+    } catch (err) {
+        statusEl.className = 'gemini-status-line error';
+        statusEl.textContent = err.message;
+    } finally {
+        btn.disabled = false;
+        btn.textContent = '⚡ Generate 3D Model';
+    }
+}
+
+function sendGenerated3DToAddProduct() {
+    if (!lastGeneratedBlueprint) return;
+    sessionStorage.setItem('luxe_photo_3d_draft', JSON.stringify({
+        blueprint: lastGeneratedBlueprint,
+        imageDataUrl: uploadedPhotoDataUrl || ''
+    }));
+    window.location.href = "{{ url_for('add_product') }}";
+}
+
+function exportStudioOBJ() {
+    if (!studioViewer) return;
+    const code = (document.getElementById('s3dCode').textContent || 'jewel').replace(/[^a-zA-Z0-9_-]/g, '');
+    studioViewer.exportOBJ(`luxe-${code || 'jewel'}-3d.obj`);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     studioViewer = new Jewel3DViewer(document.getElementById('studioCanvas'), { autoRotate: true });
     const select = document.getElementById('s3dItemSelect');
     if (select && select.value) {
         loadStudioItem(select.value);
+    }
+
+    const dz = document.getElementById('studioDropzone');
+    if (dz) {
+        dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+        dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+        dz.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dz.classList.remove('dragover');
+            if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                handleStudioPhotoSelected(e.dataTransfer.files[0]);
+            }
+        });
     }
 });
 </script>
