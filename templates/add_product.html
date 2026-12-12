@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Add Product | LUXE JEWELS{% endblock %}
+{% block page_title %}Add New Product{% endblock %}
+{% block page_subtitle %}Register a new jewellery piece into inventory{% endblock %}
+
+{% block header_actions %}
+<a href="{{ url_for('inventory') }}" class="btn btn-outline">← Back to Inventory</a>
+{% endblock %}
+
+{% block content %}
+<div class="grid-2">
+    <section class="panel reveal" style="margin-top:0;">
+        <form method="POST">
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>Item Code</label>
+                    <input type="text" name="item_code" placeholder="e.g. GLD002" required>
+                </div>
+                <div class="form-group">
+                    <label>Product Name</label>
+                    <input type="text" name="item_name" id="pName" placeholder="e.g. Royal Gold Ring" oninput="syncAddPreview()" required>
+                </div>
+                <div class="form-group">
+                    <label>Category</label>
+                    <select name="category_id" required>
+                        <option value="">Select Category</option>
+                        {% for category in categories %}
+                        <option value="{{ category.category_id }}">{{ category.category_name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Metal Type</label>
+                    <select name="metal_type" id="pMetal" onchange="syncAddPreview()" required>
+                        <option value="">Select Metal</option>
+                        <option>Gold</option>
+                        <option>Silver</option>
+                        <option>Platinum</option>
+                        <option>Diamond</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Purity</label>
+                    <input type="text" name="purity" id="pPurity" placeholder="22K / 18K / 925 / 950" oninput="syncAddPreview()" required>
+                </div>
+                <div class="form-group">
+                    <label>Gross Weight (grams)</label>
+                    <input type="number" step="0.001" name="gross_weight" min="0.001" required>
+                </div>
+                <div class="form-group">
+                    <label>Stone Weight (grams)</label>
+                    <input type="number" step="0.001" name="stone_weight" min="0" value="0" required>
+                </div>
+                <div class="form-group">
+                    <label>Making Charges (₹)</label>
+                    <input type="number" step="0.01" name="making_charges" min="0" value="0" required>
+                </div>
+                <div class="form-group">
+                    <label>Selling Price (₹)</label>
+                    <input type="number" step="0.01" name="selling_price" min="0" required>
+                </div>
+                <div class="form-group">
+                    <label>Stock Quantity</label>
+                    <input type="number" name="stock_quantity" min="0" value="1" required>
+                </div>
+                <div class="form-group full-width">
+                    <label>Description</label>
+                    <textarea name="description" id="pDesc" rows="3" placeholder="Craftsmanship details..." oninput="syncAddPreview()"></textarea>
+                </div>
+            </div>
+            <div style="margin-top:20px;display:flex;gap:10px;">
+                <button type="submit" class="btn btn-gold">+ Add Product</button>
+                <a href="{{ url_for('inventory') }}" class="btn btn-outline">Cancel</a>
+            </div>
+        </form>
+    </section>
+
+    <section class="panel panel-hero reveal" style="margin-top:0;">
+        <div class="panel-header">
+            <h2>Live 3D Preview</h2>
+            <span class="badge badge-gold">Auto-Generated</span>
+        </div>
+        <div class="jewel-stage-wrap">
+            <canvas id="addPreviewCanvas" class="jewel-canvas" style="height:360px;"></canvas>
+        </div>
+        <p style="color:var(--text-muted);font-size:12.5px;margin-top:12px;">
+            As you type the product name (e.g. Ring, Necklace, Bracelet, Anklet, Earring) and select the metal, the 3D design preview updates live.
+        </p>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let addViewer = null;
+function syncAddPreview() {
+    if (!addViewer) return;
+    addViewer.loadItem({
+        item_name: document.getElementById('pName').value || 'Ring',
+        metal_type: document.getElementById('pMetal').value || 'Gold',
+        purity: document.getElementById('pPurity').value || '22K',
+        description: document.getElementById('pDesc').value || ''
+    });
+}
+document.addEventListener('DOMContentLoaded', () => {
+    addViewer = new Jewel3DViewer(document.getElementById('addPreviewCanvas'), { autoRotate: true });
+    syncAddPreview();
+});
+</script>
+{% endblock %}

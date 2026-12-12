@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}Customers | LUXE JEWELS{% endblock %}
+{% block page_title %}Customers Directory{% endblock %}
+{% block page_subtitle %}Manage client profiles, contact info &amp; lifetime order totals{% endblock %}
+
+{% block header_actions %}
+<button type="button" class="btn btn-gold" onclick="openCustomerModal()">+ Add Customer</button>
+{% endblock %}
+
+{% block content %}
+<section class="panel reveal">
+    <form method="GET" action="{{ url_for('customers') }}" class="toolbar">
+        <div class="toolbar-group">
+            <input type="text" name="q" value="{{ search }}" placeholder="Search name, phone or email...">
+            <button type="submit" class="btn btn-outline btn-sm">Search</button>
+            {% if search %}
+            <a href="{{ url_for('customers') }}" class="btn btn-outline btn-sm">Reset</a>
+            {% endif %}
+        </div>
+        <span class="badge badge-gold">{{ customers|length }} Clients</span>
+    </form>
+
+    <div class="table-wrap">
+        <table class="luxe-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Client Name</th>
+                    <th>Phone</th>
+                    <th>Email</th>
+                    <th>Address</th>
+                    <th>Orders</th>
+                    <th>Total Spent</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for c in customers %}
+                <tr>
+                    <td>#{{ c.customer_id }}</td>
+                    <td><strong>{{ c.first_name }} {{ c.last_name or '' }}</strong></td>
+                    <td>{{ c.phone or '-' }}</td>
+                    <td>{{ c.email or '-' }}</td>
+                    <td>{{ c.address or '-' }}</td>
+                    <td><span class="badge badge-info">{{ c.total_orders }}</span></td>
+                    <td style="color:var(--gold-light);font-weight:600;">₹ {{ "{:,.2f}".format(c.total_spent) }}</td>
+                    <td>
+                        <div style="display:flex;gap:6px;">
+                            <button type="button" class="btn btn-outline btn-sm"
+                                onclick='openCustomerModal({
+                                    customer_id: {{ c.customer_id }},
+                                    first_name: {{ (c.first_name or "") | tojson }},
+                                    last_name: {{ (c.last_name or "") | tojson }},
+                                    phone: {{ (c.phone or "") | tojson }},
+                                    email: {{ (c.email or "") | tojson }},
+                                    address: {{ (c.address or "") | tojson }}
+                                })'>Edit</button>
+                            <form method="POST" action="{{ url_for('delete_customer', customer_id=c.customer_id) }}" onsubmit="return confirm('Delete this customer?');" style="display:inline;">
+                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:30px;">No customers found.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<div id="customerModal" class="modal-backdrop" onclick="if(event.target===this) closeCustomerModal()">
+    <div class="modal-card" style="max-width:560px;">
+        <div class="panel-header">
+            <h2 id="custModalTitle">Add Customer</h2>
+            <button type="button" class="btn btn-outline btn-sm" onclick="closeCustomerModal()">✕</button>
+        </div>
+        <form id="customerForm" method="POST" action="{{ url_for('add_customer') }}">
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>First Name</label>
+                    <input type="text" name="first_name" id="cFirst" required>
+                </div>
+                <div class="form-group">
+                    <label>Last Name</label>
+                    <input type="text" name="last_name" id="cLast">
+                </div>
+                <div class="form-group">
+                    <label>Phone</label>
+                    <input type="text" name="phone" id="cPhone">
+                </div>
+                <div class="form-group">
+                    <label>Email</label>
+                    <input type="email" name="email" id="cEmail">
+                </div>
+                <div class="form-group full-width">
+                    <label>Address</label>
+                    <textarea name="address" id="cAddr" rows="3"></textarea>
+                </div>
+            </div>
+            <div style="margin-top:20px;display:flex;gap:10px;justify-content:flex-end;">
+                <button type="button" class="btn btn-outline" onclick="closeCustomerModal()">Cancel</button>
+                <button type="submit" class="btn btn-gold">Save Customer</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function openCustomerModal(cust = null) {
+    const form = document.getElementById('customerForm');
+    if (cust) {
+        document.getElementById('custModalTitle').textContent = 'Edit Customer';
+        form.action = `/customers/edit/${cust.customer_id}`;
+        document.getElementById('cFirst').value = cust.first_name;
+        document.getElementById('cLast').value = cust.last_name;
+        document.getElementById('cPhone').value = cust.phone;
+        document.getElementById('cEmail').value = cust.email;
+        document.getElementById('cAddr').value = cust.address;
+    } else {
+        document.getElementById('custModalTitle').textContent = 'Add Customer';
+        form.action = "{{ url_for('add_customer') }}";
+        form.reset();
+    }
+    document.getElementById('customerModal').classList.add('open');
+}
+function closeCustomerModal() {
+    document.getElementById('customerModal').classList.remove('open');
+}
+</script>
+{% endblock %}

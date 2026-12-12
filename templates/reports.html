@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% block title %}Reports | LUXE JEWELS{% endblock %}
+{% block page_title %}Business Reports{% endblock %}
+{% block page_subtitle %}Live analytical views &amp; stored procedures from jewellery_management{% endblock %}
+
+{% block header_actions %}
+<button type="button" class="btn btn-outline" onclick="window.print()">🖨 Print Report</button>
+<a href="{{ url_for('export_report', report_type='sales') }}" class="btn btn-gold">⬇ Export Sales CSV</a>
+{% endblock %}
+
+{% block content %}
+<section class="panel reveal">
+    <div class="tabs-nav no-print">
+        <button type="button" class="tab-btn active" onclick="showReportTab('salesTab', this)">Sales Report</button>
+        <button type="button" class="tab-btn" onclick="showReportTab('purchaseTab', this)">Purchase Report</button>
+        <button type="button" class="tab-btn" onclick="showReportTab('paymentTab', this)">Payment Report</button>
+        <button type="button" class="tab-btn" onclick="showReportTab('inventoryTab', this)">Inventory Valuation</button>
+        <button type="button" class="tab-btn" onclick="showReportTab('lowStockTab', this)">Low Stock (Stored Proc)</button>
+    </div>
+
+    <div id="salesTab" class="report-tab">
+        <div class="panel-header">
+            <h3>Customer Sales Report</h3>
+            <a href="{{ url_for('export_report', report_type='sales') }}" class="btn btn-outline btn-sm no-print">CSV</a>
+        </div>
+        <div class="table-wrap">
+            <table class="luxe-table">
+                <thead>
+                    <tr>
+                        <th>Invoice</th><th>Customer</th><th>Phone</th><th>Date</th><th>Subtotal</th><th>Discount</th><th>Tax</th><th>Total</th><th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in sales_report %}
+                    <tr>
+                        <td><strong>{{ r.invoice_number }}</strong></td>
+                        <td>{{ r.customer_name }}</td>
+                        <td>{{ r.phone }}</td>
+                        <td>{{ r.sale_date }}</td>
+                        <td>₹ {{ "{:,.2f}".format(r.subtotal) }}</td>
+                        <td>₹ {{ "{:,.2f}".format(r.discount_amount) }}</td>
+                        <td>₹ {{ "{:,.2f}".format(r.tax_amount) }}</td>
+                        <td style="color:var(--gold-light);font-weight:700;">₹ {{ "{:,.2f}".format(r.total_amount) }}</td>
+                        <td><span class="badge {% if r.payment_status == 'Paid' %}badge-success{% elif r.payment_status == 'Partial' %}badge-warning{% else %}badge-danger{% endif %}">{{ r.payment_status }}</span></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="purchaseTab" class="report-tab" style="display:none;">
+        <div class="panel-header">
+            <h3>Supplier Purchase Report</h3>
+            <a href="{{ url_for('export_report', report_type='purchases') }}" class="btn btn-outline btn-sm no-print">CSV</a>
+        </div>
+        <div class="table-wrap">
+            <table class="luxe-table">
+                <thead>
+                    <tr>
+                        <th>Invoice</th><th>Supplier</th><th>Employee</th><th>Date</th><th>Total</th><th>Payment</th><th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in purchase_report %}
+                    <tr>
+                        <td><strong>{{ r.invoice_number }}</strong></td>
+                        <td>{{ r.supplier_name }}</td>
+                        <td>{{ r.employee_name or '-' }}</td>
+                        <td>{{ r.purchase_date }}</td>
+                        <td style="color:var(--gold-light);font-weight:700;">₹ {{ "{:,.2f}".format(r.total_amount) }}</td>
+                        <td><span class="badge badge-info">{{ r.payment_status }}</span></td>
+                        <td>{{ r.purchase_status }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="paymentTab" class="report-tab" style="display:none;">
+        <div class="panel-header">
+            <h3>Payment Transactions Report</h3>
+            <a href="{{ url_for('export_report', report_type='payments') }}" class="btn btn-outline btn-sm no-print">CSV</a>
+        </div>
+        <div class="table-wrap">
+            <table class="luxe-table">
+                <thead>
+                    <tr>
+                        <th>ID</th><th>Type</th><th>Method</th><th>Amount</th><th>Date</th><th>Reference</th><th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in payment_report %}
+                    <tr>
+                        <td>#{{ r.payment_id }}</td>
+                        <td>{{ r.payment_type }}</td>
+                        <td>{{ r.payment_method }}</td>
+                        <td style="color:var(--gold-light);font-weight:700;">₹ {{ "{:,.2f}".format(r.amount) }}</td>
+                        <td>{{ r.payment_date }}</td>
+                        <td><code>{{ r.transaction_reference or '-' }}</code></td>
+                        <td><span class="badge badge-success">{{ r.payment_status }}</span></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="inventoryTab" class="report-tab" style="display:none;">
+        <div class="panel-header">
+            <h3>Jewellery Inventory Report</h3>
+            <a href="{{ url_for('export_report', report_type='inventory') }}" class="btn btn-outline btn-sm no-print">CSV</a>
+        </div>
+        <div class="table-wrap">
+            <table class="luxe-table">
+                <thead>
+                    <tr>
+                        <th>Code</th><th>Item</th><th>Category</th><th>Metal</th><th>Purity</th><th>Weight</th><th>Selling Price</th><th>Stock</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in inventory_report %}
+                    <tr>
+                        <td><code>{{ r.item_code }}</code></td>
+                        <td>{{ r.item_name }}</td>
+                        <td>{{ r.category_name }}</td>
+                        <td>{{ r.metal_type }}</td>
+                        <td>{{ r.purity }}</td>
+                        <td>{{ r.gross_weight }} g</td>
+                        <td style="color:var(--gold-light);font-weight:600;">₹ {{ "{:,.2f}".format(r.selling_price) }}</td>
+                        <td>{{ r.stock_quantity }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="lowStockTab" class="report-tab" style="display:none;">
+        <div class="panel-header">
+            <h3>Low Stock Alert (GetLowStockItems &le; {{ stock_limit }})</h3>
+            <form method="GET" action="{{ url_for('reports') }}" class="toolbar-group no-print">
+                <input type="number" name="stock_limit" value="{{ stock_limit }}" min="0" style="width:90px;">
+                <button type="submit" class="btn btn-outline btn-sm">Run Procedure</button>
+            </form>
+        </div>
+        <div class="table-wrap">
+            <table class="luxe-table">
+                <thead>
+                    <tr>
+                        <th>Code</th><th>Item</th><th>Metal</th><th>Stock Remaining</th><th>Selling Price</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in low_stock_report %}
+                    <tr>
+                        <td><code>{{ r.item_code }}</code></td>
+                        <td>{{ r.item_name }}</td>
+                        <td>{{ r.metal_type }}</td>
+                        <td><span class="badge badge-danger">{{ r.stock_quantity }}</span></td>
+                        <td style="color:var(--gold-light);">₹ {{ "{:,.2f}".format(r.selling_price) }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">No items below threshold.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function showReportTab(tabId, btn) {
+    document.querySelectorAll('.report-tab').forEach((el) => el.style.display = 'none');
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+    document.getElementById(tabId).style.display = 'block';
+    btn.classList.add('active');
+}
+</script>
+{% endblock %}

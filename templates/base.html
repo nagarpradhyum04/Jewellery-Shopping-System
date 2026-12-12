@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}LUXE JEWELS | Jewellery Management{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    {% block head_extra %}{% endblock %}
+</head>
+<body>
+    <canvas id="luxe-particles"></canvas>
+
+    <aside class="sidebar">
+        <div class="brand-logo">
+            <div class="brand-gem">💎</div>
+            <div class="brand-text">
+                <h2>LUXE JEWELS</h2>
+                <span>Atelier &amp; ERP</span>
+            </div>
+        </div>
+
+        <p class="menu-title">Main Menu</p>
+        <div class="nav-links">
+            <a href="{{ url_for('home') }}" class="{% if request.endpoint == 'home' %}active{% endif %}">
+                <span class="nav-icon">🏛️</span> Dashboard
+            </a>
+            <a href="{{ url_for('studio_3d') }}" class="{% if request.endpoint == 'studio_3d' %}active{% endif %}">
+                <span class="nav-icon">💠</span> 3D Design Studio
+            </a>
+            <a href="{{ url_for('inventory') }}" class="{% if request.endpoint in ('inventory', 'add_product', 'edit_product') %}active{% endif %}">
+                <span class="nav-icon">💍</span> Inventory
+            </a>
+            <a href="{{ url_for('customers') }}" class="{% if request.endpoint == 'customers' %}active{% endif %}">
+                <span class="nav-icon">👥</span> Customers
+            </a>
+            <a href="{{ url_for('suppliers') }}" class="{% if request.endpoint == 'suppliers' %}active{% endif %}">
+                <span class="nav-icon">🏭</span> Suppliers
+            </a>
+            <a href="{{ url_for('sales') }}" class="{% if request.endpoint in ('sales', 'new_sale', 'sale_detail') %}active{% endif %}">
+                <span class="nav-icon">🧾</span> Sales
+            </a>
+            <a href="{{ url_for('purchases') }}" class="{% if request.endpoint in ('purchases', 'new_purchase', 'purchase_detail') %}active{% endif %}">
+                <span class="nav-icon">📦</span> Purchases
+            </a>
+            <a href="{{ url_for('payments') }}" class="{% if request.endpoint == 'payments' %}active{% endif %}">
+                <span class="nav-icon">💳</span> Payments
+            </a>
+            <a href="{{ url_for('reports') }}" class="{% if request.endpoint == 'reports' %}active{% endif %}">
+                <span class="nav-icon">📊</span> Reports
+            </a>
+        </div>
+
+        <div class="sidebar-bottom">
+            <a href="{{ url_for('settings') }}" class="{% if request.endpoint == 'settings' %}active{% endif %}">
+                <span class="nav-icon">⚙️</span> Settings
+            </a>
+            <a href="{{ url_for('logout') }}">
+                <span class="nav-icon">🚪</span> Logout
+            </a>
+        </div>
+    </aside>
+
+    <main class="main">
+        <header class="page-header">
+            <div>
+                <button type="button" class="mobile-menu-btn" onclick="toggleSidebar()">☰</button>
+                <h1>{% block page_title %}Dashboard{% endblock %}</h1>
+                <p>{% block page_subtitle %}Manage your luxury jewellery operations{% endblock %}</p>
+            </div>
+            <div class="header-actions">
+                {% block header_actions %}{% endblock %}
+                <div class="admin-pill">
+                    <span>👤 {{ current_user.username | capitalize }}</span>
+                    <span class="role-badge">{{ current_user.role }}</span>
+                </div>
+            </div>
+        </header>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                <div class="flash-stack">
+                    {% for category, message in messages %}
+                        <div class="flash-alert flash-{{ category }}">
+                            <span>{{ message }}</span>
+                            <button type="button" onclick="this.parentElement.remove()" style="background:none;border:none;color:inherit;cursor:pointer;font-size:16px;">×</button>
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endwith %}
+
+        {% block content %}{% endblock %}
+    </main>
+
+    {% include 'partials/jewel_3d_modal.html' %}
+
+    <script src="{{ url_for('static', filename='js/three.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/OrbitControls.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/RoomEnvironment.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/motion.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/jewel3d.js') }}"></script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

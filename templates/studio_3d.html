@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% block title %}3D Design Studio | LUXE JEWELS{% endblock %}
+{% block page_title %}3D Jewellery Design Studio{% endblock %}
+{% block page_subtitle %}Rotate 360°, zoom, explode components &amp; inspect CAD geometry for every piece{% endblock %}
+
+{% block header_actions %}
+<a href="{{ url_for('inventory') }}" class="btn btn-outline">← Inventory</a>
+{% endblock %}
+
+{% block content %}
+<div class="grid-2">
+    <section class="panel panel-hero reveal" style="margin-top:0;">
+        <div class="jewel-stage-wrap">
+            <div class="stage-hud-top">
+                <span class="stage-chip" id="s3dBadge">💎 Select a piece</span>
+                <span class="stage-chip">🖱️ Drag 360° • Scroll Zoom • Right-Drag Pan</span>
+            </div>
+            <canvas id="studioCanvas" class="jewel-canvas" style="height:470px;"></canvas>
+            <div class="stage-controls-bar">
+                <div class="stage-btn-group">
+                    <button type="button" class="stage-btn active" id="s3dSpinBtn" onclick="toggleStudioSpin()">⟳ Auto Rotate</button>
+                    <button type="button" class="stage-btn" id="s3dWireBtn" onclick="toggleStudioWire()">🕸 CAD Wireframe</button>
+                </div>
+                <div class="stage-btn-group">
+                    <button type="button" class="stage-btn" onclick="studioViewer.setCameraPreset('iso')">Isometric</button>
+                    <button type="button" class="stage-btn" onclick="studioViewer.setCameraPreset('front')">Front</button>
+                    <button type="button" class="stage-btn" onclick="studioViewer.setCameraPreset('top')">Top</button>
+                    <button type="button" class="stage-btn" onclick="studioViewer.setCameraPreset('side')">Profile</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="panel reveal" style="margin-top:0;">
+        <div class="panel-header">
+            <h2 id="s3dTitle">Craftsmanship Inspector</h2>
+            <span class="badge badge-gold" id="s3dCode">-</span>
+        </div>
+
+        <div class="form-group">
+            <label>Choose Inventory Item</label>
+            <select id="s3dItemSelect" onchange="loadStudioItem(this.value)">
+                {% for item in items %}
+                <option value="{{ item.item_id }}" {% if selected_id == item.item_id %}selected{% endif %}>
+                    {{ item.item_code }} — {{ item.item_name }} ({{ item.metal_type }} {{ item.purity }})
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div class="spec-list">
+            <div class="spec-box"><span>Metal &amp; Category</span><strong id="s3dMetal">-</strong></div>
+            <div class="spec-box"><span>Purity</span><strong id="s3dPurity">-</strong></div>
+            <div class="spec-box"><span>Gross Weight</span><strong id="s3dGross">-</strong></div>
+            <div class="spec-box"><span>Stone / Net Weight</span><strong id="s3dNet">-</strong></div>
+            <div class="spec-box"><span>Making Charges</span><strong id="s3dMaking">-</strong></div>
+            <div class="spec-box"><span>Selling Price</span><strong id="s3dPrice">-</strong></div>
+        </div>
+
+        <div class="form-group" style="margin-top:10px;">
+            <label>Exploded View Separation (<span id="s3dExplodePct">0%</span>)</label>
+            <input type="range" min="0" max="1" step="0.02" value="0" oninput="setStudioExplode(this.value)">
+        </div>
+
+        <div class="form-grid" style="margin-top:14px;">
+            <div class="form-group">
+                <label>3D Geometry Model</label>
+                <select id="s3dDesign" onchange="applyStudioCustom()">
+                    <option value="ring">Solitaire Ring</option>
+                    <option value="necklace">Royal Necklace</option>
+                    <option value="bracelet">Studded Bangle</option>
+                    <option value="anklet">Charm Anklet</option>
+                    <option value="earring">Drop Earrings</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Preview Metal Alloy</label>
+                <select id="s3dMetalAlloy" onchange="applyStudioCustom()">
+                    <option value="Gold22K">22K Yellow Gold</option>
+                    <option value="Gold18K">18K Champagne Gold</option>
+                    <option value="RoseGold">18K Rose Gold</option>
+                    <option value="Platinum">950 Platinum</option>
+                    <option value="Silver">925 Sterling Silver</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Preview Gemstone</label>
+                <select id="s3dGem" onchange="applyStudioCustom()">
+                    <option value="Diamond">Brilliant Diamond</option>
+                    <option value="Ruby">Royal Ruby</option>
+                    <option value="Emerald">Colombian Emerald</option>
+                    <option value="Sapphire">Ceylon Sapphire</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Studio Lighting</label>
+                <select onchange="studioViewer.setLighting(this.value)">
+                    <option value="warm">Warm Boutique</option>
+                    <option value="cool">Cool Gallery</option>
+                    <option value="spotlight">Dramatic Spotlight</option>
+                </select>
+            </div>
+        </div>
+
+        <p id="s3dDesc" style="color:var(--text-muted);font-size:13px;margin-top:14px;line-height:1.5;"></p>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const STUDIO_ITEMS = {{ items | tojson }};
+let studioViewer = null;
+let studioSpin = true;
+let studioWire = false;
+
+function loadStudioItem(itemId) {
+    const item = STUDIO_ITEMS.find((i) => String(i.item_id) === String(itemId));
+    if (!item || !studioViewer) return;
+
+    document.getElementById('s3dTitle').textContent = item.item_name;
+    document.getElementById('s3dCode').textContent = item.item_code;
+    document.getElementById('s3dBadge').textContent = `💎 ${item.item_name} • ${item.purity || ''} ${item.metal_type}`;
+    document.getElementById('s3dMetal').textContent = `${item.metal_type} (${item.category_name})`;
+    document.getElementById('s3dPurity').textContent = item.purity || '-';
+    document.getElementById('s3dGross').textContent = `${Number(item.gross_weight).toFixed(3)} g`;
+    const net = Math.max(0, Number(item.gross_weight) - Number(item.stone_weight));
+    document.getElementById('s3dNet').textContent = `${Number(item.stone_weight).toFixed(3)} g / ${net.toFixed(3)} g`;
+    document.getElementById('s3dMaking').textContent = `₹ ${Number(item.making_charges).toLocaleString('en-IN')}`;
+    document.getElementById('s3dPrice').textContent = `₹ ${Number(item.selling_price).toLocaleString('en-IN')}`;
+    document.getElementById('s3dDesc').textContent = item.description || 'Precision-crafted luxury design.';
+
+    const detected = studioViewer.loadItem(item);
+    document.getElementById('s3dDesign').value = detected.design;
+    document.getElementById('s3dMetalAlloy').value = detected.metal;
+    document.getElementById('s3dGem').value = detected.gem;
+}
+
+function toggleStudioSpin() {
+    studioSpin = !studioSpin;
+    studioViewer.setAutoRotate(studioSpin);
+    document.getElementById('s3dSpinBtn').classList.toggle('active', studioSpin);
+}
+
+function toggleStudioWire() {
+    studioWire = !studioWire;
+    studioViewer.setWireframe(studioWire);
+    document.getElementById('s3dWireBtn').classList.toggle('active', studioWire);
+}
+
+function setStudioExplode(val) {
+    document.getElementById('s3dExplodePct').textContent = `${Math.round(val * 100)}%`;
+    studioViewer.setExplode(parseFloat(val));
+}
+
+function applyStudioCustom() {
+    studioViewer.buildJewel(
+        document.getElementById('s3dDesign').value,
+        document.getElementById('s3dMetalAlloy').value,
+        document.getElementById('s3dGem').value
+    );
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    studioViewer = new Jewel3DViewer(document.getElementById('studioCanvas'), { autoRotate: true });
+    const select = document.getElementById('s3dItemSelect');
+    if (select && select.value) {
+        loadStudioItem(select.value);
+    }
+});
+</script>
+{% endblock %}

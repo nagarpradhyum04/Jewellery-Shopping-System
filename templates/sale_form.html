@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}New Sale Invoice | LUXE JEWELS{% endblock %}
+{% block page_title %}Create Sale Invoice{% endblock %}
+{% block page_subtitle %}Stock automatically deducts on invoice creation via MySQL triggers{% endblock %}
+
+{% block header_actions %}
+<a href="{{ url_for('sales') }}" class="btn btn-outline">← Back to Sales</a>
+{% endblock %}
+
+{% block content %}
+<form method="POST" class="panel reveal">
+    <div class="form-grid-3">
+        <div class="form-group">
+            <label>Customer</label>
+            <select name="customer_id" required>
+                <option value="">Select Customer</option>
+                {% for c in customers %}
+                <option value="{{ c.customer_id }}">{{ c.first_name }} {{ c.last_name or '' }} ({{ c.phone or '' }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="form-group">
+            <label>Sales Executive</label>
+            <select name="employee_id">
+                <option value="">Unassigned</option>
+                {% for e in employees %}
+                <option value="{{ e.employee_id }}">{{ e.first_name }} {{ e.last_name or '' }} — {{ e.designation }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="form-group">
+            <label>Invoice Number</label>
+            <input type="text" name="invoice_number" value="{{ suggested_invoice }}" required>
+        </div>
+        <div class="form-group">
+            <label>Sale Date</label>
+            <input type="date" name="sale_date" value="{{ today_iso }}" required>
+        </div>
+        <div class="form-group">
+            <label>Discount Amount (₹)</label>
+            <input type="number" step="0.01" min="0" name="discount_amount" id="discountInput" value="0" oninput="recalcSaleTotals()">
+        </div>
+        <div class="form-group">
+            <label>GST / Tax (%)</label>
+            <input type="number" step="0.01" min="0" name="tax_rate" id="taxRateInput" value="3" oninput="recalcSaleTotals()">
+        </div>
+    </div>
+
+    <div style="margin-top:26px;">
+        <div class="panel-header" style="margin-bottom:12px;">
+            <h3>Jewellery Line Items</h3>
+            <button type="button" class="btn btn-outline btn-sm" onclick="addSaleRow()">+ Add Item Row</button>
+        </div>
+
+        <div class="table-wrap">
+            <table class="luxe-table" id="saleLinesTable">
+                <thead>
+                    <tr>
+                        <th>Jewellery Item</th>
+                        <th style="width:110px;">Qty</th>
+                        <th style="width:170px;">Unit Price (₹)</th>
+                        <th style="width:170px;">Line Subtotal</th>
+                        <th style="width:80px;">Remove</th>
+                    </tr>
+                </thead>
+                <tbody id="saleLinesBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="grid-equal" style="margin-top:24px;align-items:start;">
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Initial Payment Received (₹)</label>
+                <input type="number" step="0.01" min="0" name="initial_payment" value="0">
+            </div>
+            <div class="form-group">
+                <label>Payment Method</label>
+                <select name="payment_method">
+                    <option>Cash</option>
+                    <option>UPI</option>
+                    <option>Card</option>
+                    <option>Bank Transfer</option>
+                    <option>Cheque</option>
+                </select>
+            </div>
+            <div class="form-group full-width">
+                <label>Transaction Reference (Optional)</label>
+                <input type="text" name="transaction_reference" placeholder="UPI-REF / Cheque #">
+            </div>
+            <div class="form-group full-width">
+                <label>Notes</label>
+                <textarea name="notes" rows="2" placeholder="Optional invoice notes..."></textarea>
+            </div>
+        </div>
+
+        <div class="tilt-card" style="padding:22px;">
+            <h3 style="font-family:'Cinzel',serif;color:var(--gold-light);margin-bottom:14px;">Invoice Summary</h3>
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;color:var(--text-muted);">
+                <span>Subtotal</span><strong id="sumSubtotal">₹ 0.00</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;color:var(--text-muted);">
+                <span>Discount</span><strong id="sumDiscount">- ₹ 0.00</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;margin-bottom:12px;color:var(--text-muted);">
+                <span>Tax (GST)</span><strong id="sumTax">₹ 0.00</strong>
+            </div>
+            <div style="border-top:1px solid var(--border-subtle);padding-top:12px;display:flex;justify-content:space-between;font-size:19px;">
+                <span style="color:var(--gold-light);font-weight:700;">Grand Total</span>
+                <strong id="sumTotal" style="color:var(--gold-light);">₹ 0.00</strong>
+            </div>
+            <button type="submit" class="btn btn-gold" style="width:100%;margin-top:18px;padding:13px;">Complete Sale &amp; Generate Invoice</button>
+        </div>
+    </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const SALE_ITEMS = {{ items | tojson }};
+
+function addSaleRow() {
+    const tbody = document.getElementById('saleLinesBody');
+    const tr = document.createElement('tr');
+
+    let optionsHtml = '<option value="">Select Jewellery Piece...</option>';
+    SALE_ITEMS.forEach((it) => {
+        optionsHtml += `<option value="${it.item_id}" data-price="${it.selling_price}" data-stock="${it.stock_quantity}">
+            ${it.item_code} — ${it.item_name} (Stock: ${it.stock_quantity}) — ₹${Number(it.selling_price).toLocaleString('en-IN')}
+        </option>`;
+    });
+
+    tr.innerHTML = `
+        <td><select name="item_id[]" onchange="onSaleItemChange(this)" required>${optionsHtml}</select></td>
+        <td><input type="number" name="quantity[]" value="1" min="1" oninput="recalcSaleTotals()" required></td>
+        <td><input type="number" step="0.01" min="0" name="unit_price[]" value="0" oninput="recalcSaleTotals()" required></td>
+        <td class="line-sub" style="font-weight:600;color:var(--gold-light);">₹ 0.00</td>
+        <td><button type="button" class="btn btn-danger btn-sm" onclick="this.closest('tr').remove();recalcSaleTotals();">✕</button></td>
+    `;
+    tbody.appendChild(tr);
+}
+
+function onSaleItemChange(sel) {
+    const opt = sel.options[sel.selectedIndex];
+    const row = sel.closest('tr');
+    const priceInput = row.querySelector('input[name="unit_price[]"]');
+    const qtyInput = row.querySelector('input[name="quantity[]"]');
+    if (opt && opt.dataset.price) {
+        priceInput.value = opt.dataset.price;
+        qtyInput.max = opt.dataset.stock || 999;
+    }
+    recalcSaleTotals();
+}
+
+function recalcSaleTotals() {
+    let subtotal = 0;
+    document.querySelectorAll('#saleLinesBody tr').forEach((tr) => {
+        const qty = parseFloat(tr.querySelector('input[name="quantity[]"]').value) || 0;
+        const price = parseFloat(tr.querySelector('input[name="unit_price[]"]').value) || 0;
+        const line = qty * price;
+        subtotal += line;
+        tr.querySelector('.line-sub').textContent = '₹ ' + line.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    });
+
+    const discount = parseFloat(document.getElementById('discountInput').value) || 0;
+    const taxRate = parseFloat(document.getElementById('taxRateInput').value) || 0;
+    const taxable = Math.max(subtotal - discount, 0);
+    const tax = taxable * (taxRate / 100);
+    const total = Math.max(taxable + tax, 0);
+
+    document.getElementById('sumSubtotal').textContent = '₹ ' + subtotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    document.getElementById('sumDiscount').textContent = '- ₹ ' + discount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    document.getElementById('sumTax').textContent = '₹ ' + tax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    document.getElementById('sumTotal').textContent = '₹ ' + total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+document.addEventListener('DOMContentLoaded', addSaleRow);
+</script>
+{% endblock %}

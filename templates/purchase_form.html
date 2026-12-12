@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}New Purchase | LUXE JEWELS{% endblock %}
+{% block page_title %}Record Purchase Order{% endblock %}
+{% block page_subtitle %}Restock jewellery inventory from suppliers{% endblock %}
+
+{% block header_actions %}
+<a href="{{ url_for('purchases') }}" class="btn btn-outline">← Back to Purchases</a>
+{% endblock %}
+
+{% block content %}
+<form method="POST" class="panel reveal">
+    <div class="form-grid-3">
+        <div class="form-group">
+            <label>Supplier</label>
+            <select name="supplier_id" required>
+                <option value="">Select Supplier</option>
+                {% for sp in suppliers %}
+                <option value="{{ sp.supplier_id }}">{{ sp.supplier_name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="form-group">
+            <label>Handled By Employee</label>
+            <select name="employee_id">
+                <option value="">Unassigned</option>
+                {% for e in employees %}
+                <option value="{{ e.employee_id }}">{{ e.first_name }} {{ e.last_name or '' }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="form-group">
+            <label>Supplier Invoice #</label>
+            <input type="text" name="invoice_number" value="{{ suggested_invoice }}" required>
+        </div>
+        <div class="form-group">
+            <label>Purchase Date</label>
+            <input type="date" name="purchase_date" value="{{ today_iso }}" required>
+        </div>
+        <div class="form-group">
+            <label>Purchase Status</label>
+            <select name="purchase_status">
+                <option value="Received">Received</option>
+                <option value="Pending">Pending</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label>Notes</label>
+            <input type="text" name="notes" placeholder="Batch notes...">
+        </div>
+    </div>
+
+    <div style="margin-top:24px;">
+        <div class="panel-header" style="margin-bottom:12px;">
+            <h3>Purchased Items</h3>
+            <button type="button" class="btn btn-outline btn-sm" onclick="addPurchaseRow()">+ Add Item</button>
+        </div>
+        <div class="table-wrap">
+            <table class="luxe-table">
+                <thead>
+                    <tr>
+                        <th>Jewellery Item</th>
+                        <th style="width:120px;">Quantity</th>
+                        <th style="width:180px;">Unit Cost (₹)</th>
+                        <th style="width:180px;">Line Subtotal</th>
+                        <th style="width:80px;">Remove</th>
+                    </tr>
+                </thead>
+                <tbody id="purchaseLinesBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="grid-equal" style="margin-top:24px;align-items:start;">
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Initial Payment Made (₹)</label>
+                <input type="number" step="0.01" min="0" name="initial_payment" value="0">
+            </div>
+            <div class="form-group">
+                <label>Payment Method</label>
+                <select name="payment_method">
+                    <option>Bank Transfer</option>
+                    <option>Cash</option>
+                    <option>UPI</option>
+                    <option>Cheque</option>
+                </select>
+            </div>
+            <div class="form-group full-width">
+                <label>Transaction Reference</label>
+                <input type="text" name="transaction_reference" placeholder="BANK-REF">
+            </div>
+        </div>
+
+        <div class="tilt-card" style="padding:22px;">
+            <h3 style="font-family:'Cinzel',serif;color:var(--gold-light);margin-bottom:12px;">Order Summary</h3>
+            <div style="display:flex;justify-content:space-between;font-size:20px;color:var(--gold-light);font-weight:700;">
+                <span>Total Purchase</span>
+                <strong id="purchaseGrandTotal">₹ 0.00</strong>
+            </div>
+            <button type="submit" class="btn btn-gold" style="width:100%;margin-top:18px;padding:13px;">Save Purchase &amp; Restock</button>
+        </div>
+    </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const PURCHASE_ITEMS = {{ items | tojson }};
+
+function addPurchaseRow() {
+    const tbody = document.getElementById('purchaseLinesBody');
+    const tr = document.createElement('tr');
+
+    let opts = '<option value="">Select Item...</option>';
+    PURCHASE_ITEMS.forEach((it) => {
+        opts += `<option value="${it.item_id}" data-price="${it.selling_price}">
+            ${it.item_code} — ${it.item_name} (Current Stock: ${it.stock_quantity})
+        </option>`;
+    });
+
+    tr.innerHTML = `
+        <td><select name="item_id[]" onchange="onPurchaseItemChange(this)" required>${opts}</select></td>
+        <td><input type="number" name="quantity[]" value="1" min="1" oninput="recalcPurchase()" required></td>
+        <td><input type="number" step="0.01" min="0" name="unit_price[]" value="0" oninput="recalcPurchase()" required></td>
+        <td class="p-sub" style="color:var(--gold-light);font-weight:600;">₹ 0.00</td>
+        <td><button type="button" class="btn btn-danger btn-sm" onclick="this.closest('tr').remove();recalcPurchase();">✕</button></td>
+    `;
+    tbody.appendChild(tr);
+}
+
+function onPurchaseItemChange(sel) {
+    const opt = sel.options[sel.selectedIndex];
+    const row = sel.closest('tr');
+    if (opt && opt.dataset.price) {
+        row.querySelector('input[name="unit_price[]"]').value = opt.dataset.price;
+    }
+    recalcPurchase();
+}
+
+function recalcPurchase() {
+    let total = 0;
+    document.querySelectorAll('#purchaseLinesBody tr').forEach((tr) => {
+        const q = parseFloat(tr.querySelector('input[name="quantity[]"]').value) || 0;
+        const p = parseFloat(tr.querySelector('input[name="unit_price[]"]').value) || 0;
+        const sub = q * p;
+        total += sub;
+        tr.querySelector('.p-sub').textContent = '₹ ' + sub.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    });
+    document.getElementById('purchaseGrandTotal').textContent = '₹ ' + total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+document.addEventListener('DOMContentLoaded', addPurchaseRow);
+</script>
+{% endblock %}

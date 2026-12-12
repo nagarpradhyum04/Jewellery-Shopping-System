@@ -1,0 +1,165 @@
+<div id="jewel3dModal" class="modal-backdrop" onclick="if(event.target===this) closeJewel3DModal()">
+    <div class="modal-card">
+        <div class="panel-header" style="margin-bottom: 14px;">
+            <div>
+                <h2 id="m3dTitle">3D Design Analyzer</h2>
+                <p id="m3dSubtitle" style="color:var(--text-muted);font-size:13px;margin-top:4px;">Drag to rotate 360° • Scroll to zoom • Inspect craftsmanship</p>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="closeJewel3DModal()">✕ Close</button>
+        </div>
+
+        <div class="grid-2" style="align-items:start;">
+            <div>
+                <div class="jewel-stage-wrap">
+                    <div class="stage-hud-top">
+                        <span class="stage-chip" id="m3dMetalChip">✨ 22K Gold</span>
+                        <span class="stage-chip">🖱️ Drag 360° / Scroll Zoom</span>
+                    </div>
+                    <canvas id="modalJewelCanvas" class="jewel-canvas"></canvas>
+                    <div class="stage-controls-bar">
+                        <div class="stage-btn-group">
+                            <button type="button" class="stage-btn active" id="m3dAutoBtn" onclick="toggleModalAutoRotate()">⟳ Auto Spin</button>
+                            <button type="button" class="stage-btn" id="m3dWireBtn" onclick="toggleModalWireframe()">🕸 CAD Wireframe</button>
+                        </div>
+                        <div class="stage-btn-group">
+                            <button type="button" class="stage-btn" onclick="setModalCam('iso')">Iso</button>
+                            <button type="button" class="stage-btn" onclick="setModalCam('front')">Front</button>
+                            <button type="button" class="stage-btn" onclick="setModalCam('top')">Top</button>
+                            <button type="button" class="stage-btn" onclick="setModalCam('side')">Side</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div>
+                <div class="spec-list" style="margin-top:0;">
+                    <div class="spec-box"><span>Item Code</span><strong id="m3dCode">-</strong></div>
+                    <div class="spec-box"><span>Category / Metal</span><strong id="m3dMetal">-</strong></div>
+                    <div class="spec-box"><span>Purity</span><strong id="m3dPurity">-</strong></div>
+                    <div class="spec-box"><span>Selling Price</span><strong id="m3dPrice">-</strong></div>
+                    <div class="spec-box"><span>Gross Weight</span><strong id="m3dGross">-</strong></div>
+                    <div class="spec-box"><span>Stone / Net Weight</span><strong id="m3dNet">-</strong></div>
+                </div>
+
+                <div class="form-group" style="margin-top:12px;">
+                    <label>Exploded Craftsmanship View (<span id="m3dExplodeVal">0%</span>)</label>
+                    <input type="range" min="0" max="1" step="0.02" value="0" oninput="setModalExplode(this.value)">
+                </div>
+
+                <div class="form-grid" style="margin-top:12px;">
+                    <div class="form-group">
+                        <label>Design Silhouette</label>
+                        <select id="m3dDesignSelect" onchange="updateModalCustom3D()">
+                            <option value="ring">Solitaire Ring</option>
+                            <option value="necklace">Royal Necklace</option>
+                            <option value="bracelet">Studded Bangle</option>
+                            <option value="anklet">Charm Anklet</option>
+                            <option value="earring">Drop Earrings</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Metal Finish Preview</label>
+                        <select id="m3dMetalSelect" onchange="updateModalCustom3D()">
+                            <option value="Gold22K">22K Yellow Gold</option>
+                            <option value="Gold18K">18K Champagne Gold</option>
+                            <option value="RoseGold">18K Rose Gold</option>
+                            <option value="Platinum">950 Platinum</option>
+                            <option value="Silver">925 Sterling Silver</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-grid" style="margin-top:12px;">
+                    <div class="form-group">
+                        <label>Gemstone Cut</label>
+                        <select id="m3dGemSelect" onchange="updateModalCustom3D()">
+                            <option value="Diamond">Brilliant Diamond</option>
+                            <option value="Ruby">Royal Ruby</option>
+                            <option value="Emerald">Colombian Emerald</option>
+                            <option value="Sapphire">Ceylon Sapphire</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Studio Lighting</label>
+                        <select onchange="modalViewer && modalViewer.setLighting(this.value)">
+                            <option value="warm">Warm Boutique</option>
+                            <option value="cool">Cool Gallery</option>
+                            <option value="spotlight">Dramatic Spotlight</option>
+                        </select>
+                    </div>
+                </div>
+
+                <p id="m3dDesc" style="color:var(--text-muted);font-size:13px;margin-top:14px;line-height:1.5;"></p>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+let modalViewer = null;
+let modalAutoSpin = true;
+let modalWire = false;
+
+function openJewel3DModal(item) {
+    const modal = document.getElementById('jewel3dModal');
+    modal.classList.add('open');
+
+    document.getElementById('m3dTitle').textContent = item.item_name || '3D Jewellery Design';
+    document.getElementById('m3dCode').textContent = item.item_code || '-';
+    document.getElementById('m3dMetal').textContent = `${item.category_name || item.metal_type} (${item.metal_type})`;
+    document.getElementById('m3dPurity').textContent = item.purity || '-';
+    document.getElementById('m3dPrice').textContent = '₹ ' + Number(item.selling_price || 0).toLocaleString('en-IN');
+    document.getElementById('m3dGross').textContent = `${Number(item.gross_weight || 0).toFixed(3)} g`;
+    const net = Math.max(0, Number(item.gross_weight || 0) - Number(item.stone_weight || 0));
+    document.getElementById('m3dNet').textContent = `${Number(item.stone_weight || 0).toFixed(3)} g / ${net.toFixed(3)} g`;
+    document.getElementById('m3dDesc').textContent = item.description || 'Handcrafted precision luxury piece.';
+    document.getElementById('m3dMetalChip').textContent = `✨ ${item.purity || ''} ${item.metal_type || ''}`;
+
+    if (!modalViewer) {
+        modalViewer = new Jewel3DViewer(document.getElementById('modalJewelCanvas'), { autoRotate: true });
+    }
+    setTimeout(() => modalViewer.resize(), 40);
+
+    const detected = modalViewer.loadItem(item);
+    document.getElementById('m3dDesignSelect').value = detected.design;
+    document.getElementById('m3dMetalSelect').value = detected.metal;
+    document.getElementById('m3dGemSelect').value = detected.gem;
+    modalViewer.setCameraPreset('iso');
+}
+
+function closeJewel3DModal() {
+    document.getElementById('jewel3dModal').classList.remove('open');
+}
+
+function toggleModalAutoRotate() {
+    if (!modalViewer) return;
+    modalAutoSpin = !modalAutoSpin;
+    modalViewer.setAutoRotate(modalAutoSpin);
+    document.getElementById('m3dAutoBtn').classList.toggle('active', modalAutoSpin);
+}
+
+function toggleModalWireframe() {
+    if (!modalViewer) return;
+    modalWire = !modalWire;
+    modalViewer.setWireframe(modalWire);
+    document.getElementById('m3dWireBtn').classList.toggle('active', modalWire);
+}
+
+function setModalExplode(val) {
+    if (!modalViewer) return;
+    document.getElementById('m3dExplodeVal').textContent = `${Math.round(val * 100)}%`;
+    modalViewer.setExplode(parseFloat(val));
+}
+
+function setModalCam(preset) {
+    if (modalViewer) modalViewer.setCameraPreset(preset);
+}
+
+function updateModalCustom3D() {
+    if (!modalViewer) return;
+    const design = document.getElementById('m3dDesignSelect').value;
+    const metal = document.getElementById('m3dMetalSelect').value;
+    const gem = document.getElementById('m3dGemSelect').value;
+    modalViewer.buildJewel(design, metal, gem);
+}
+</script>

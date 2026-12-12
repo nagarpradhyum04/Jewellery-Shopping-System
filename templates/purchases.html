@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Purchases | LUXE JEWELS{% endblock %}
+{% block page_title %}Purchase Orders{% endblock %}
+{% block page_subtitle %}Stock procurement from wholesale suppliers (auto-restocks via MySQL triggers){% endblock %}
+
+{% block header_actions %}
+<a href="{{ url_for('new_purchase') }}" class="btn btn-gold">+ New Purchase Order</a>
+{% endblock %}
+
+{% block content %}
+<section class="panel reveal">
+    <div class="table-wrap">
+        <table class="luxe-table">
+            <thead>
+                <tr>
+                    <th>Invoice #</th>
+                    <th>Supplier</th>
+                    <th>Received By</th>
+                    <th>Date</th>
+                    <th>Total Amount</th>
+                    <th>Payment Status</th>
+                    <th>Order Status</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in purchases %}
+                <tr>
+                    <td><strong>{{ p.invoice_number }}</strong></td>
+                    <td>{{ p.supplier_name }}</td>
+                    <td>{{ p.employee_name or '-' }}</td>
+                    <td>{{ p.purchase_date }}</td>
+                    <td style="color:var(--gold-light);font-weight:700;">₹ {{ "{:,.2f}".format(p.total_amount) }}</td>
+                    <td>
+                        <span class="badge {% if p.payment_status == 'Paid' %}badge-success{% elif p.payment_status == 'Partial' %}badge-warning{% else %}badge-danger{% endif %}">
+                            {{ p.payment_status }}
+                        </span>
+                    </td>
+                    <td><span class="badge badge-info">{{ p.purchase_status }}</span></td>
+                    <td>
+                        <a href="{{ url_for('purchase_detail', purchase_id=p.purchase_id) }}" class="btn btn-outline btn-sm">View Order</a>
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:30px;">No purchases recorded.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

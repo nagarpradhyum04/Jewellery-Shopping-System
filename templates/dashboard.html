@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}Dashboard | LUXE JEWELS{% endblock %}
+{% block page_title %}Executive Dashboard{% endblock %}
+{% block page_subtitle %}Real-time inventory, sales analytics &amp; 3D jewellery showcase{% endblock %}
+
+{% block header_actions %}
+<a href="{{ url_for('new_sale') }}" class="btn btn-gold">+ New Sale</a>
+<a href="{{ url_for('studio_3d') }}" class="btn btn-outline">💠 3D Studio</a>
+{% endblock %}
+
+{% block content %}
+<section class="cards-grid">
+    <div class="tilt-card stat-card reveal">
+        <div class="stat-top">
+            <span class="stat-label">Total Products</span>
+            <span class="stat-icon">💍</span>
+        </div>
+        <h2 id="products">...</h2>
+        <div class="stat-sub">Active catalogue pieces</div>
+    </div>
+
+    <div class="tilt-card stat-card reveal">
+        <div class="stat-top">
+            <span class="stat-label">Total Customers</span>
+            <span class="stat-icon">👥</span>
+        </div>
+        <h2 id="customers">...</h2>
+        <div class="stat-sub">Registered clientele</div>
+    </div>
+
+    <div class="tilt-card stat-card reveal">
+        <div class="stat-top">
+            <span class="stat-label">Total Sales Revenue</span>
+            <span class="stat-icon">💰</span>
+        </div>
+        <h2 id="sales">...</h2>
+        <div class="stat-sub">Completed &amp; active orders</div>
+    </div>
+
+    <div class="tilt-card stat-card reveal">
+        <div class="stat-top">
+            <span class="stat-label">Low Stock Alerts</span>
+            <span class="stat-icon">⚠️</span>
+        </div>
+        <h2 id="stock">...</h2>
+        <div class="stat-sub">Items with &le; 5 units</div>
+    </div>
+</section>
+
+<div class="grid-2" style="margin-top:26px;">
+    <!-- Interactive 3D Showcase right on Dashboard -->
+    <section class="panel panel-hero reveal" style="margin-top:0;">
+        <div class="panel-header">
+            <div>
+                <h2>Interactive 3D Jewel Showcase</h2>
+                <p style="color:var(--text-muted);font-size:13px;margin-top:4px;">Drag to rotate 360° &amp; inspect craftsmanship</p>
+            </div>
+            <select id="dash3dSelect" onchange="switchDashJewel(this.value)" style="width:auto;min-width:190px;">
+                {% for item in items %}
+                <option value="{{ item.item_id }}">{{ item.item_code }} — {{ item.item_name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div class="jewel-stage-wrap">
+            <div class="stage-hud-top">
+                <span class="stage-chip" id="dash3dBadge">✨ Loading...</span>
+                <span class="stage-chip">🖱️ Drag &amp; Zoom</span>
+            </div>
+            <canvas id="dashJewelCanvas" class="jewel-canvas" style="height:330px;"></canvas>
+            <div class="stage-controls-bar">
+                <div class="stage-btn-group">
+                    <button type="button" class="stage-btn active" id="dashSpinBtn" onclick="toggleDashSpin()">⟳ Auto Spin</button>
+                    <button type="button" class="stage-btn" id="dashWireBtn" onclick="toggleDashWire()">🕸 Wireframe</button>
+                </div>
+                <div class="stage-btn-group">
+                    <button type="button" class="stage-btn" onclick="dashViewer && dashViewer.setCameraPreset('iso')">Iso</button>
+                    <button type="button" class="stage-btn" onclick="dashViewer && dashViewer.setCameraPreset('top')">Top</button>
+                    <button type="button" class="stage-btn" onclick="openDashItemFullModal()">🔍 Deep Analyze</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Low Stock & Quick Actions -->
+    <section class="panel reveal" style="margin-top:0;">
+        <div class="panel-header">
+            <h2>Low Stock Watchlist</h2>
+            <a href="{{ url_for('new_purchase') }}" class="btn btn-outline btn-sm">+ Restock Purchase</a>
+        </div>
+        {% if low_stock_items %}
+        <div class="table-wrap">
+            <table class="luxe-table">
+                <thead>
+                    <tr>
+                        <th>Code</th>
+                        <th>Item</th>
+                        <th>Stock</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in low_stock_items %}
+                    <tr>
+                        <td><code>{{ item.item_code }}</code></td>
+                        <td>{{ item.item_name }}</td>
+                        <td>
+                            <span class="badge {% if item.stock_quantity == 0 %}badge-danger{% else %}badge-warning{% endif %}">
+                                {{ item.stock_quantity }} left
+                            </span>
+                        </td>
+                        <td>
+                            <a href="{{ url_for('edit_product', item_id=item.item_id) }}" class="btn btn-outline btn-sm">Update</a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p style="color:var(--text-muted);">All jewellery pieces are well stocked.</p>
+        {% endif %}
+
+        <div style="margin-top:22px;display:flex;gap:10px;flex-wrap:wrap;">
+            <a href="{{ url_for('inventory') }}" class="btn btn-gold">Manage Inventory</a>
+            <a href="{{ url_for('customers') }}" class="btn btn-outline">Customers</a>
+            <a href="{{ url_for('reports') }}" class="btn btn-outline">View Reports</a>
+        </div>
+    </section>
+</div>
+
+<!-- Recent Sales -->
+<section class="panel reveal">
+    <div class="panel-header">
+        <h2>Recent Sales Invoices</h2>
+        <a href="{{ url_for('sales') }}" class="btn btn-outline btn-sm">All Sales →</a>
+    </div>
+    <div class="table-wrap">
+        <table class="luxe-table">
+            <thead>
+                <tr>
+                    <th>Invoice</th>
+                    <th>Customer</th>
+                    <th>Date</th>
+                    <th>Total Amount</th>
+                    <th>Payment</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in recent_sales %}
+                <tr>
+                    <td><strong>{{ s.invoice_number }}</strong></td>
+                    <td>{{ s.customer_name }}</td>
+                    <td>{{ s.sale_date }}</td>
+                    <td style="color:var(--gold-light);font-weight:600;">₹ {{ "{:,.2f}".format(s.total_amount) }}</td>
+                    <td>
+                        <span class="badge {% if s.payment_status == 'Paid' %}badge-success{% elif s.payment_status == 'Partial' %}badge-warning{% else %}badge-danger{% endif %}">
+                            {{ s.payment_status }}
+                        </span>
+                    </td>
+                    <td>
+                        <a href="{{ url_for('sale_detail', sale_id=s.sale_id) }}" class="btn btn-outline btn-sm">Invoice</a>
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6" style="color:var(--text-muted);text-align:center;">No sales recorded yet.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+window.DASH_ITEMS = {{ items | tojson }};
+</script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+{% endblock %}
